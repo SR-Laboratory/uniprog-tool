@@ -620,17 +620,17 @@ export const useProgStore = defineStore('prog', () => {
     try {
       const path = await call<string | null>('open_file_dialog')
       if (!path) return
-      const result = await call<{ length: number; bytes: number[]; format: string }>(
-        'load_firmware_file',
-        { path },
-      )
-      hexData.value = new Uint8Array(result.bytes)
+      // 后端返回二进制信封：[u8 格式名长度][格式名 UTF-8][镜像字节]
+      // 走原始字节而不是 JSON number[]，大文件才不会把 WebView 撑爆。
+      const raw = await call<ArrayBuffer>('load_firmware_file', { path })
+      const envelope = new Uint8Array(raw)
+      const formatLength = envelope.length > 0 ? envelope[0] : 0
+      const formatName = new TextDecoder().decode(envelope.subarray(1, 1 + formatLength))
+      const bytes = envelope.subarray(1 + formatLength)
+      hexData.value = bytes
       filePath.value = path
-      fileSize.value = result.bytes.length
-      addLog(
-        `已加载文件: ${path} (${result.format}, ${formatBytes(result.bytes.length)})`,
-        'success',
-      )
+      fileSize.value = bytes.length
+      addLog(`已加载文件: ${path} (${formatName}, ${formatBytes(bytes.length)})`, 'success')
     } catch (e: unknown) {
       addLog(`文件加载失败: ${String(e)}`, 'error')
     }

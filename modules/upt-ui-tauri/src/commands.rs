@@ -20,13 +20,6 @@ use upt_plugin::{self as plugin, BuiltinModule, PluginManager};
 use upt_proto::firmware;
 
 #[derive(Serialize)]
-struct FirmwareLoadResult {
-    length: usize,
-    bytes: Vec<u8>,
-    format: String,
-}
-
-#[derive(Serialize)]
 struct SidecarAdapterEntry {
     name: String,
     devices: Vec<upt_hal::SidecarDevice>,
@@ -678,20 +671,34 @@ fn save_file_dialog(default_name: String, default_ext: String) -> Result<Option<
 }
 
 #[tauri::command]
-async fn read_file(path: String) -> Result<Vec<u8>, String> {
-    std::fs::read(&path).map_err(|e| format!("读取文件失败 {}: {}", path, e))
+async fn read_file(path: String) -> Result<tauri::ipc::Response, String> {
+    // Delivered as raw bytes; a Vec<u8> return value would be JSON-serialized
+    // into a number array and blow up the WebView on large images.
+    let data = std::fs::read(&path).map_err(|e| format!("读取文件失败 {}: {}", path, e))?;
+    Ok(tauri::ipc::Response::new(data))
 }
 
 /// Load a firmware image, decoding Intel HEX / S-record / UF2 containers
 /// into plain bytes when needed. Raw images pass through unchanged.
+///
+/// Returned as a binary envelope rather than JSON so multi-megabyte images are
+/// not serialized as number arrays:
+///
+/// ```text
+/// [0]       format name length in bytes (u8)
+/// [1..1+n]  format name, UTF-8
+/// [1+n..]   image bytes
+/// ```
 #[tauri::command]
-async fn load_firmware_file(path: String) -> Result<FirmwareLoadResult, String> {
+async fn load_firmware_file(path: String) -> Result<tauri::ipc::Response, String> {
     let (bytes, format) = firmware::load_firmware_file(&path)?;
-    Ok(FirmwareLoadResult {
-        length: bytes.len(),
-        bytes,
-        format: format.to_string(),
-    })
+    let name = format.as_bytes();
+    let name_len = u8::try_from(name.len()).map_err(|_| "固件格式名过长".to_string())?;
+    let mut envelope = Vec::with_capacity(1 + name.len() + bytes.len());
+    envelope.push(name_len);
+    envelope.extend_from_slice(name);
+    envelope.extend_from_slice(&bytes);
+    Ok(tauri::ipc::Response::new(envelope))
 }
 
 #[tauri::command]
@@ -707,9 +714,40 @@ fn force_close_window(app: tauri::AppHandle) -> Result<(), String> {
     window.destroy().map_err(|e| e.to_string())
 }
 
+/// Decode the percent-encoded path carried in the `x-path` invoke header.
+/// Header values are ASCII-only, so non-ASCII paths (Chinese directories) have
+/// to travel encoded.
+fn percent_decode(text: &str) -> Result<String, String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes
+                .get(i + 1..i + 3)
+                .and_then(|slice| std::str::from_utf8(slice).ok())
+                .ok_or_else(|| "x-path 编码不完整".to_string())?;
+            let value =
+                u8::from_str_radix(hex, 16).map_err(|_| "x-path 包含非法转义".to_string())?;
+            out.push(value);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "x-path 不是合法 UTF-8".to_string())
+}
+
 #[tauri::command]
-fn write_file(path: String, data: Vec<u8>) -> Result<(), String> {
-    std::fs::write(&path, &data).map_err(|e| format!("写入文件失败 {}: {}", path, e))
+async fn write_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    // The image travels as the raw request body and the path as an invoke
+    // header, so neither direction goes through JSON number arrays.
+    let encoded_path =
+        request_header(&request, "x-path").ok_or_else(|| "缺少 x-path 请求头".to_string())?;
+    let path = percent_decode(&encoded_path)?;
+    let data = raw_request_bytes(&request)?;
+    std::fs::write(&path, data).map_err(|e| format!("写入文件失败 {}: {}", path, e))
 }
 
 #[tauri::command]

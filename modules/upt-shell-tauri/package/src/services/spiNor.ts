@@ -785,7 +785,11 @@ export function useSpiNor() {
       } else {
         bytes = new TextEncoder().encode(buildIntelHex(store.hexData))
       }
-      await call('write_file', { path, data: Array.from(bytes) })
+      // 顶层 Uint8Array 作为原始字节体发送，路径走 x-path 请求头（百分号转义），
+      // 避免大镜像被序列化成 JSON number[]。
+      await call('write_file', bytes, {
+        headers: { 'x-path': encodeURIComponent(path) },
+      })
       store.addLog(`已保存: ${path}`, 'success')
     } catch (e: unknown) {
       store.addLog(`保存失败: ${String(e)}`, 'error')
