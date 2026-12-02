@@ -688,6 +688,13 @@ async fn read_file(path: String) -> Result<tauri::ipc::Response, String> {
 ///
 /// Split out from the command so the encoding has a single testable
 /// counterpart to the decoder in `stores/prog.ts`.
+///
+/// TEMPORARY SHELL SHIM. This envelope, `tauri::ipc::Response` and the
+/// `x-path` header in [`write_file`] only exist because a WebView has to
+/// receive the image over the IPC bridge. A native shell replaces all of it
+/// with a plain `load_image(path) -> Vec<u8>`. Delete this function, the
+/// decoder in `stores/prog.ts`, `percent_decode` and the header plumbing
+/// together when the shell changes.
 fn encode_firmware_envelope(format: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     let name = format.as_bytes();
     let name_len = u8::try_from(name.len()).map_err(|_| "固件格式名过长".to_string())?;
@@ -728,6 +735,10 @@ fn force_close_window(app: tauri::AppHandle) -> Result<(), String> {
 /// Decode the percent-encoded path carried in the `x-path` invoke header.
 /// Header values are ASCII-only, so non-ASCII paths (Chinese directories) have
 /// to travel encoded.
+///
+/// TEMPORARY SHELL SHIM. Only needed while the destination path has to ride in
+/// an invoke header next to a raw body. A native shell passes the path as a
+/// normal argument. Delete together with [`encode_firmware_envelope`].
 fn percent_decode(text: &str) -> Result<String, String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

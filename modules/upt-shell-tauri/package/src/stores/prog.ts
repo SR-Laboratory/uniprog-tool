@@ -622,6 +622,10 @@ export const useProgStore = defineStore('prog', () => {
       if (!path) return
       // 后端返回二进制信封：[u8 格式名长度][格式名 UTF-8][镜像字节]
       // 走原始字节而不是 JSON number[]，大文件才不会把 WebView 撑爆。
+      //
+      // 临时壳层约定：换原生壳后整段退化成 store.hexData = api.loadImage(path)。
+      // 删除时与 commands.rs 的 encode_firmware_envelope / percent_decode、
+      // 以及 spiNor.ts 里 sendFileNative 的 x-path 请求头一起删。
       const raw = await call<ArrayBuffer>('load_firmware_file', { path })
       const envelope = new Uint8Array(raw)
       const formatLength = envelope.length > 0 ? envelope[0] : 0
