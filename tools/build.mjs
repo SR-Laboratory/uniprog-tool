@@ -88,6 +88,22 @@ const cargoArgs = [
 ]
 if (run('cargo', cargoArgs, srcTauri) !== 0) fail('cargo release build failed')
 
+// 3b. Snapshot the real main binary before the Tauri bundler can touch it.
+//
+// A package with more than one bin target makes the bundler pick the wrong
+// main executable (it took `sidecar_mock` once), so beforeBundleCommand
+// restores the correct one. That hook needs a pristine copy, and the copy
+// cargo leaves under `target/release/deps/` is a hardlink rather than a
+// documented output path, so keep our own next to the declared executable.
+const mainBinary = path.join(
+  srcTauri,
+  'target',
+  'release',
+  process.platform === 'win32' ? 'uniprog.exe' : 'uniprog',
+)
+if (!fs.existsSync(mainBinary)) fail(`cargo did not produce ${mainBinary}`)
+fs.copyFileSync(mainBinary, `${mainBinary}.orig`)
+
 // 4. Tauri bundler (Tauri shell) or sidecar preparation (Slint shell).
 if (ui === 'tauri') {
   const tauriArgs = [
