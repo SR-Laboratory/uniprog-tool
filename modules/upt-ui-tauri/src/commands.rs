@@ -678,27 +678,38 @@ async fn read_file(path: String) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(data))
 }
 
-/// Load a firmware image, decoding Intel HEX / S-record / UF2 containers
-/// into plain bytes when needed. Raw images pass through unchanged.
-///
-/// Returned as a binary envelope rather than JSON so multi-megabyte images are
-/// not serialized as number arrays:
+/// Build the binary envelope returned by [`load_firmware_file`].
 ///
 /// ```text
 /// [0]       format name length in bytes (u8)
 /// [1..1+n]  format name, UTF-8
 /// [1+n..]   image bytes
 /// ```
-#[tauri::command]
-async fn load_firmware_file(path: String) -> Result<tauri::ipc::Response, String> {
-    let (bytes, format) = firmware::load_firmware_file(&path)?;
+///
+/// Split out from the command so the encoding has a single testable
+/// counterpart to the decoder in `stores/prog.ts`.
+fn encode_firmware_envelope(format: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     let name = format.as_bytes();
     let name_len = u8::try_from(name.len()).map_err(|_| "固件格式名过长".to_string())?;
     let mut envelope = Vec::with_capacity(1 + name.len() + bytes.len());
     envelope.push(name_len);
     envelope.extend_from_slice(name);
-    envelope.extend_from_slice(&bytes);
-    Ok(tauri::ipc::Response::new(envelope))
+    envelope.extend_from_slice(bytes);
+    Ok(envelope)
+}
+
+/// Load a firmware image, decoding Intel HEX / S-record / UF2 containers
+/// into plain bytes when needed. Raw images pass through unchanged.
+///
+/// The image leaves as raw bytes (see [`encode_firmware_envelope`]); a JSON
+/// return value would serialize it into a number array and exhaust the WebView
+/// on multi-megabyte images.
+#[tauri::command]
+async fn load_firmware_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let (bytes, format) = firmware::load_firmware_file(&path)?;
+    Ok(tauri::ipc::Response::new(encode_firmware_envelope(
+        format, &bytes,
+    )?))
 }
 
 #[tauri::command]
@@ -1127,4 +1138,81 @@ pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         sidecar_write,
         sidecar_verify,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- percent_decode ---------------------------------------------------
+
+    #[test]
+    fn percent_decode_round_trips_a_chinese_path() {
+        // encodeURIComponent("D:\\下载\\测试.bin")
+        let encoded = "D%3A%5C%E4%B8%8B%E8%BD%BD%5C%E6%B5%8B%E8%AF%95.bin";
+        assert_eq!(percent_decode(encoded).unwrap(), "D:\\下载\\测试.bin");
+    }
+
+    #[test]
+    fn percent_decode_keeps_literal_percents() {
+        // encodeURIComponent escapes a literal '%' as %25, so a round trip must
+        // restore it rather than reading it as the start of another escape.
+        assert_eq!(percent_decode("50%25.bin").unwrap(), "50%.bin");
+    }
+
+    #[test]
+    fn percent_decode_leaves_unreserved_characters_alone() {
+        // encodeURIComponent does not escape these; the decoder must not either.
+        assert_eq!(
+            percent_decode("a-b_c.d~e!f*g'h(i).bin").unwrap(),
+            "a-b_c.d~e!f*g'h(i).bin"
+        );
+    }
+
+    #[test]
+    fn percent_decode_rejects_malformed_escapes() {
+        assert!(percent_decode("abc%").is_err()); // truncated
+        assert!(percent_decode("abc%2").is_err()); // one nibble short
+        assert!(percent_decode("abc%zz").is_err()); // not hexadecimal
+    }
+
+    #[test]
+    fn percent_decode_rejects_invalid_utf8() {
+        // A lone 0xFF byte cannot be part of a UTF-8 path.
+        assert!(percent_decode("%FF").is_err());
+    }
+
+    // ---- firmware envelope ------------------------------------------------
+
+    #[test]
+    fn envelope_carries_format_then_bytes() {
+        let image: Vec<u8> = (0..=255u8).collect();
+        let envelope = encode_firmware_envelope("Intel HEX", &image).unwrap();
+
+        let name_len = envelope[0] as usize;
+        assert_eq!(&envelope[1..1 + name_len], b"Intel HEX");
+        assert_eq!(&envelope[1 + name_len..], image.as_slice());
+    }
+
+    #[test]
+    fn envelope_with_empty_image_is_just_the_header() {
+        assert_eq!(
+            encode_firmware_envelope("UF2", b"").unwrap(),
+            [3u8, b'U', b'F', b'2']
+        );
+    }
+
+    #[test]
+    fn envelope_accepts_a_255_byte_format_name() {
+        let name = "x".repeat(255);
+        let envelope = encode_firmware_envelope(&name, b"data").unwrap();
+        assert_eq!(envelope[0], 255);
+        assert_eq!(envelope.len(), 1 + 255 + 4);
+    }
+
+    #[test]
+    fn envelope_rejects_a_longer_format_name() {
+        let name = "x".repeat(256);
+        assert!(encode_firmware_envelope(&name, b"data").is_err());
+    }
 }
