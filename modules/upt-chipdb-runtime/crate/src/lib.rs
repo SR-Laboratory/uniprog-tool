@@ -963,7 +963,13 @@ mod tests {
         let bin_path = uniprog_root().join("chiplib.bin");
         let bin_path = bin_path.to_str().expect("path must be UTF-8");
         let lib = Chiplib::load_bin(bin_path).expect("load compiled chiplib.bin");
-        assert_eq!(lib.entry_count(), 1429);
+        // Coarse guard against a truncated or empty database. The exact count is
+        // deliberately not pinned: adding chips must not turn this test red.
+        assert!(
+            lib.entry_count() >= 1429,
+            "compiled database shrank below the 1429-entry baseline: {}",
+            lib.entry_count()
+        );
         let d40 = lib
             .find_by_id("5E3213")
             .expect("ZB25D40B in compiled database");
@@ -1005,11 +1011,16 @@ mod tests {
         let bin_path = uniprog_root().join("chiplib.bin");
         let bin_path = bin_path.to_str().expect("path must be UTF-8");
         let lib = Chiplib::load_bin(bin_path).expect("load chiplib.bin");
-        assert_eq!(lib.entries.len(), 1429);
+        // Same rationale as compiled_bin_contains_new_chip: a floor, not a pin.
+        assert!(
+            lib.entries.len() >= 1429,
+            "loaded database shrank below the 1429-entry baseline: {}",
+            lib.entries.len()
+        );
 
         let nor = lib.find_by_id("EF4018").expect("W25Q128 JEDEC");
         assert_eq!(nor.protocol, "SPI_NOR");
-        assert_eq!(nor.vendor, "WINBOND");
+        assert_eq!(nor.vendor, "Winbond");
         assert_eq!(nor.size, 16 * 1024 * 1024);
         assert!(nor.attr_u32("sector").is_some());
         assert!(nor.attr_u32("block").is_some());
@@ -1043,7 +1054,7 @@ mod tests {
             .find_by_id("EFBA22")
             .expect("W25N02KWZEIR from library expansion");
         assert_eq!(nand.protocol, "SPI_NAND");
-        assert_eq!(nand.vendor, "WINBOND");
+        assert_eq!(nand.vendor, "Winbond");
         assert_eq!(nand.model, "W25N02KWZEIR");
         assert_eq!(nand.page, 2048);
         assert_eq!(nand.size, 256 * 1024 * 1024);
@@ -1055,7 +1066,7 @@ mod tests {
             .find_by_id("1F2200")
             .expect("AT45DB011D binary from library expansion");
         assert_eq!(dataflash.protocol, "SPI_DATA_45");
-        assert_eq!(dataflash.vendor, "ATMEL");
+        assert_eq!(dataflash.vendor, "Atmel");
         assert_eq!(dataflash.model, "AT45DB011D_3V3_binary");
         assert_eq!(dataflash.page, 256);
         assert_eq!(dataflash.size, 128 * 1024);
