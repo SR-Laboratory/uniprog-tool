@@ -12,7 +12,43 @@ serialport = "4.2"
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    # Device interface enumeration and the control call used by the SWD transport.
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_System_IO",
+] }
+
+# Hardware check for the SWD transport: reads a part's identification register
+# and one word of its memory, so the layer can be compared against a known good
+# implementation before anything depends on it.
+[[example]]
+name = "swd_probe"
+path = "examples/swd_probe.rs"
+
+# Long-running check: walks a large block so the reply handling has to stay in
+# step across thousands of exchanges rather than a handful.
+[[example]]
+name = "swd_long_read"
+path = "examples/swd_long_read.rs"
+
+# Measures how many reads can share one packet before the replies stop arriving
+# intact, which is a property of the adapter rather than the protocol.
+[[example]]
+name = "swd_batch_sweep"
+path = "examples/swd_batch_sweep.rs"
+
+# Erases, programs and reads back one sector of a part's external flash, then
+# leaves it erased. Destructive: it overwrites the sector it is pointed at.
+[[example]]
+name = "swd_flash_cycle"
+path = "examples/swd_flash_cycle.rs"
 
 [features]
 default = []
