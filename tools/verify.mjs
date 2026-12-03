@@ -69,6 +69,9 @@ const versionCheck = run(
 )
 if (versionCheck !== 0) fail('version files are out of sync with version.toml')
 
+// Assembled without `--require-payload`: this path does not build the frontend,
+// so a plugin package is expected to be missing its `dist` here. Payload
+// completeness is a packaging question, and `tools/build.mjs` enforces it.
 const assemble = run(
   process.execPath,
   [path.join(root, 'tools', 'assemble.mjs'), '--profile', profile],

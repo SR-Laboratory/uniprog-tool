@@ -71,7 +71,7 @@ if (run(npmCommand, ['run', 'build'], root, process.platform === 'win32') !== 0)
 if (
   run(
     process.execPath,
-    [path.join(root, 'tools', 'assemble.mjs'), '--profile', profileName],
+    [path.join(root, 'tools', 'assemble.mjs'), '--profile', profileName, '--require-payload'],
     root,
   ) !== 0
 ) {

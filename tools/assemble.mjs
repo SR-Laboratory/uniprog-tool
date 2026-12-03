@@ -89,7 +89,7 @@ function copyPluginPackage(source, target) {
   if (!document) {
     // Not a unipkg package after all: fall back to a full directory copy.
     copyDir(source, target)
-    return
+    return []
   }
 
   copyFile(path.join(source, 'unipkg.toml'), path.join(target, 'unipkg.toml'))
@@ -97,9 +97,15 @@ function copyPluginPackage(source, target) {
   const packaging = document.packaging || {}
   const include = Array.isArray(packaging.include) ? packaging.include : null
 
+  // Payloads this package declared but that produced nothing. They are logged
+  // below exactly as before; returning them as well lets the release gate refuse
+  // them when it is asked to. `unipkg.toml` alone is not the package.
+  const gaps = []
+
   if (include) {
     for (const pattern of include) {
       if (!copyPayloadPattern(source, target, String(pattern))) {
+        gaps.push(String(pattern))
         console.log(
           `[assemble] ${manifest.name}: payload ${pattern} not built yet (expected at bundle time)`,
         )
@@ -107,11 +113,12 @@ function copyPluginPackage(source, target) {
     }
   } else if (manifest.kind === 'ui') {
     if (!copyPayloadPattern(source, target, 'dist')) {
+      gaps.push('dist')
       console.log(`[assemble] ${manifest.name}: dist not built yet (expected at bundle time)`)
     }
   } else if (manifest.kind === 'adapter') {
     if (manifest.entry && manifest.entry !== 'builtin') {
-      copyPayloadPattern(source, target, manifest.entry)
+      if (!copyPayloadPattern(source, target, manifest.entry)) gaps.push(manifest.entry)
     }
     for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
       if (entry.isFile() && entry.name.toLowerCase().endsWith('.dll')) {
@@ -119,6 +126,8 @@ function copyPluginPackage(source, target) {
       }
     }
   }
+
+  return gaps
 }
 
 const args = process.argv.slice(2)
@@ -169,6 +178,8 @@ if (profile.backend === 'dll') {
 // Resolve and copy selected modules.
 const copied = []
 const seenTargets = new Set()
+// Module target -> the payloads that module declared but that produced nothing.
+const payloadGaps = new Map()
 for (const name of profile.modules) {
   const module = readModule(name)
   const source = path.join(root, module.source)
@@ -177,7 +188,8 @@ for (const name of profile.modules) {
   seenTargets.add(module.target)
   if (!fs.existsSync(source)) fail(`module source not found for ${name}: ${source}`)
   if (module.target.startsWith('plugins/builtin/') && fs.statSync(source).isDirectory()) {
-    copyPluginPackage(source, target)
+    const gaps = copyPluginPackage(source, target)
+    if (gaps.length > 0) payloadGaps.set(module.target, gaps)
   } else if (fs.statSync(source).isDirectory()) {
     copyDir(source, target)
   } else {
@@ -201,11 +213,62 @@ if (!fs.existsSync(inactiveFile) && !fs.existsSync(path.join(inactiveDir, 'mod.r
   )
 }
 
-const missingRequired = requiredTargets.filter(
-  (target) => !fs.existsSync(path.join(buildDir, target)),
-)
-if (missingRequired.length > 0) {
-  fail(`profile requires missing targets: ${missingRequired.join(', ')}`)
+// `required` is the release gate for the generated workspace, so "the path
+// exists" is not enough: `copyPluginPackage` creates the target directory
+// before it knows whether a payload exists, and `copyPayloadPattern` only logs
+// when a pattern matches nothing. A bare `existsSync` therefore accepts a
+// directory that was never filled. A required directory must contain at least
+// one non-directory entry, recursively. A required file must also be
+// non-empty: the copier never inspects size, but for a direct file target the
+// file *is* the artifact, so a 0-byte file is indistinguishable from "not
+// produced". All three profiles currently list only directories in `required`,
+// so the file branch only guards future profiles; an intentionally empty
+// marker does not belong in `required`.
+function requiredTargetProblem(buildDir, target) {
+  const resolved = path.join(buildDir, target)
+  let stats
+  try {
+    stats = fs.statSync(resolved)
+  } catch {
+    return 'not found'
+  }
+  if (stats.isDirectory()) {
+    let entries
+    try {
+      entries = fs.readdirSync(resolved, { recursive: true, withFileTypes: true })
+    } catch (error) {
+      return `directory could not be read (${error.code ?? 'unknown error'})`
+    }
+    return entries.some((entry) => !entry.isDirectory()) ? null : 'empty directory (no files)'
+  }
+  if (!stats.isFile()) return 'not a regular file'
+  return stats.size > 0 ? null : 'empty file (0 bytes)'
+}
+
+// `--require-payload` tightens the gate beyond "the path was created" to "what
+// the package declared it would ship is actually there". It is off by default
+// because the verification path (`tools/verify.mjs`) assembles without building
+// the frontend first, so a missing `dist` there is expected rather than a
+// defect. The release path builds the frontend before assembling and turns it
+// on.
+const requirePayload = args.includes('--require-payload')
+const requiredProblems = requiredTargets
+  .map((target) => {
+    const missing = requiredTargetProblem(buildDir, target)
+    if (missing !== null) return { target, problem: missing }
+    const gaps = payloadGaps.get(target)
+    if (requirePayload && gaps && gaps.length > 0) {
+      return { target, problem: `declared payload not produced: ${gaps.join(', ')}` }
+    }
+    return { target, problem: null }
+  })
+  .filter((entry) => entry.problem !== null)
+if (requiredProblems.length > 0) {
+  fail(
+    `profile requires targets that were not produced:\n${requiredProblems
+      .map((entry) => `  - ${entry.target}: ${entry.problem}`)
+      .join('\n')}`,
+  )
 }
 
 fs.writeFileSync(
