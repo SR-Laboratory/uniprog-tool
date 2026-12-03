@@ -157,8 +157,11 @@ impl<'a> InternalFlash<'a> {
         Ok(())
     }
 
-    /// Wait for the controller to stop working, then report any latched error.
     /// Clear the latched flags so the next operation starts from a clean state.
+    ///
+    /// This only writes the clear-to-acknowledge bits. Waiting for the controller
+    /// is [`wait_end`](Self::wait_end)'s job, and an error latched by the previous
+    /// operation is reported there rather than here.
     fn clear_flags(&mut self) -> Result<(), SwdError> {
         self.port.write(self.registers.status, STATUS_CLEAR)
     }

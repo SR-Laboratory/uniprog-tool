@@ -478,7 +478,12 @@ fn handle_swd_identify(
                 }),
             )
         }
-        Err(error) => swd_error(id, "identify", error),
+        Err(error) => {
+            // Leave the port as it was found: a rejected shape can latch an error
+            // that makes the next candidate fail for no reason of its own.
+            let _ = adapter.clear_port_errors();
+            swd_error(id, "identify", error)
+        }
     }
 }
 

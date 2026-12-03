@@ -780,6 +780,17 @@ impl Ch347Swd {
         Ok((id, other))
     }
 
+    /// Clear a latched port error and point the port back at the default bank.
+    ///
+    /// A shape that does not fit the part can leave the port refusing the next
+    /// transfer, which then makes the shape that *does* fit fail for no reason of
+    /// its own. Called between candidates.
+    pub fn clear_port_errors(&self) -> SwdResult<()> {
+        self.prepared.set(None);
+        self.dp_write(DP_ABORT, ABORT_CLEAR_ERRORS)?;
+        self.dp_write(DP_SELECT, 0)
+    }
+
     /// Power both domains and clear any latched error.
     pub fn power_up(&self) -> SwdResult<()> {
         // This writes the select register, so any cached access-port setup is
@@ -976,13 +987,23 @@ impl Ch347Swd {
 
         // Still running or locked up. Reset the part with the halt request
         // already asserted, then ask it again.
+        //
+        // A reset takes a moment to settle and the access port answers WAIT or
+        // FAULT while it does, so the request is repeated rather than trusted to
+        // a single write.
         self.write_word(shape, DHCSR, DHCSR_KEY | DHCSR_ENABLE | DHCSR_HALT)?;
         self.reset_core(shape)?;
-        self.write_word(shape, DHCSR, DHCSR_KEY | DHCSR_ENABLE | DHCSR_HALT)?;
-        for _ in 0..1000 {
-            last = self.debug_status(shape)?;
-            if last & DHCSR_STATUS_HALTED != 0 {
-                return Ok(());
+        for _ in 0..10 {
+            if self
+                .write_word(shape, DHCSR, DHCSR_KEY | DHCSR_ENABLE | DHCSR_HALT)
+                .is_ok()
+            {
+                for _ in 0..100 {
+                    last = self.debug_status(shape)?;
+                    if last & DHCSR_STATUS_HALTED != 0 {
+                        return Ok(());
+                    }
+                }
             }
         }
 
