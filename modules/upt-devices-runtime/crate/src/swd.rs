@@ -324,6 +324,18 @@ type SwdResult<T> = Result<T, SwdError>;
 /// The adapter handle and the packets that go through it.
 pub struct Ch347Swd {
     handle: HANDLE,
+    /// The access-port setup that was last sent out.
+    ///
+    /// Every transfer needs the port pointed at the right register bank with
+    /// the right access size, but that setup does not change between transfers
+    /// to the same port, and on the older address layout the control, address
+    /// and data registers all live in the same bank. Re-sending it for every
+    /// single word costs more than the transfer itself: it is three select
+    /// writes plus a control write, against one address write and one data
+    /// transfer.
+    ///
+    /// Empty means nothing has been sent yet, or the port was reset since.
+    prepared: std::cell::Cell<Option<(AddressSpace, u32, u32)>>,
 }
 
 impl Drop for Ch347Swd {
@@ -371,7 +383,10 @@ impl Ch347Swd {
             return Err(format!("CreateFileW({path}) returned an invalid handle"));
         }
 
-        Ok(Ch347Swd { handle })
+        Ok(Ch347Swd {
+            handle,
+            prepared: std::cell::Cell::new(None),
+        })
     }
 
     /// One control transfer carrying a command and its payload.
@@ -449,6 +464,9 @@ impl Ch347Swd {
     /// fastest setting the chip offers and 1 selects 1 MHz. Both payloads are
     /// fixed byte sequences.
     pub fn enter_swd(&self, divider: u16) -> Result<(), String> {
+        // A fresh session starts with the port in whatever state the previous
+        // one left it, so nothing about the access-port setup can be assumed.
+        self.prepared.set(None);
         // JTAG interface reset. The trailing bytes are the pin drive levels.
         self.write_payload(&[
             CH347_CMD_JTAG_INIT,
@@ -804,6 +822,9 @@ impl Ch347Swd {
 
     /// Power both domains and clear any latched error.
     pub fn power_up(&self) -> SwdResult<()> {
+        // This writes the select register, so any cached access-port setup is
+        // no longer what the part is holding.
+        self.prepared.set(None);
         self.dp_write(DP_ABORT, ABORT_CLEAR_ERRORS)?;
         self.dp_write(DP_SELECT, 0)?;
         self.dp_write(DP_CTRL_STAT, CTRL_STAT_REQUEST)?;
@@ -813,50 +834,156 @@ impl Ch347Swd {
         Ok(())
     }
 
-    /// Point the access port at an address with 32-bit accesses enabled.
-    fn prepare(&self, shape: PortShape, address: u32) -> SwdResult<()> {
-        self.prepare_sized(shape, address, CSW_32BIT)
-    }
-
-    /// Point the access port at an address with the given access size.
-    fn prepare_sized(&self, shape: PortShape, address: u32, csw: u32) -> SwdResult<()> {
+    /// Send the access-port setup, unless it is already in place.
+    ///
+    /// The control, address and data registers share one bank on both address
+    /// layouts, so pointing the port at the data register covers all three.
+    /// The setup is therefore sent once per port and access size rather than
+    /// once per transfer.
+    ///
+    /// Parts that latch an error on every access are excluded from the cache:
+    /// they refuse the next transfer until the flag is cleared, so their setup
+    /// is re-sent every time along with the abort that clears it.
+    fn ensure_prepared(&self, shape: PortShape, csw: u32) -> SwdResult<()> {
         let space = shape.address_space;
+        let key = (space, shape.ap_number, csw);
+        let cacheable = !shape.clear_errors_each_transfer;
+
+        if cacheable && self.prepared.get() == Some(key) {
+            return Ok(());
+        }
 
         if shape.clear_errors_each_transfer {
             self.dp_write(DP_ABORT, ABORT_CLEAR_ERRORS)?;
         }
+        // The control, address and data registers share one bank on both
+        // layouts, so one select covers all three and the register is chosen by
+        // the transfer itself. Checked here because the whole saving depends on
+        // it: without this the setup would have to be re-sent per register.
+        debug_assert_eq!(
+            space.select(shape.ap_number, space.csw()),
+            space.select(shape.ap_number, space.tar())
+        );
+        debug_assert_eq!(
+            space.select(shape.ap_number, space.csw()),
+            space.select(shape.ap_number, space.drw())
+        );
         self.dp_write(DP_SELECT, space.select(shape.ap_number, space.csw()))?;
         let ack = self.write_raw(true, 0x00, csw)?;
         if ack != ACK_OK {
             return Err(SwdError::new("csw write", format!("ack {ack:#04X}")));
         }
 
-        if shape.clear_errors_each_transfer {
-            self.dp_write(DP_ABORT, ABORT_CLEAR_ERRORS)?;
+        if cacheable {
+            self.prepared.set(Some(key));
         }
-        self.dp_write(DP_SELECT, space.select(shape.ap_number, space.tar()))?;
+        Ok(())
+    }
+
+    /// Point the access port at an address, as a packet of its own.
+    fn prepare(&self, shape: PortShape, address: u32) -> SwdResult<()> {
+        self.ensure_prepared(shape, CSW_32BIT)?;
         let ack = self.write_raw(true, 0x04, address)?;
         if ack != ACK_OK {
             return Err(SwdError::new("tar write", format!("ack {ack:#04X}")));
         }
+        Ok(())
+    }
 
-        if shape.clear_errors_each_transfer {
-            self.dp_write(DP_ABORT, ABORT_CLEAR_ERRORS)?;
+    /// Append one register write to a packet.
+    fn push_reg_write(operations: &mut Vec<u8>, ap: bool, register: u8, value: u32) {
+        operations.push(SWD_OP_REG_WRITE);
+        operations.extend_from_slice(&0x0029u16.to_le_bytes());
+        operations.push(Self::request_byte(ap, false, register));
+        operations.extend_from_slice(&value.to_le_bytes());
+        operations.push((value.count_ones() % 2) as u8);
+    }
+
+    /// Append one register read to a packet.
+    fn push_reg_read(operations: &mut Vec<u8>, ap: bool, register: u8) {
+        operations.push(SWD_OP_REG_READ);
+        operations.extend_from_slice(&0x0022u16.to_le_bytes());
+        operations.push(Self::request_byte(ap, true, register));
+    }
+
+    /// Pull the values a packet of [address write, read, buffer read] produced.
+    ///
+    /// Each transfer replies with a tag, an acknowledge, four bytes and a parity
+    /// byte. The buffer read is the one that carries the value: an access port
+    /// read reports the previous transfer's result, and the buffer register
+    /// holds the one it just made.
+    fn take_buffered_reads(body: &[u8], count: usize) -> SwdResult<Vec<u32>> {
+        Self::expect_write_acks(body, count)?;
+        let mut values = Vec::with_capacity(count);
+        for index in 0..count {
+            // Two bytes of acknowledge for the address write, then one seven
+            // byte read reply per value produced so far.
+            let at = index * 14 + 2 + 7;
+            if body.len() < at + 7 {
+                return Err(SwdError::new(
+                    "drw read",
+                    format!("wanted {} bytes, got {}", at + 7, body.len()),
+                ));
+            }
+            if body[at] != SWD_OP_REG_READ {
+                return Err(SwdError::new("drw read", format!("tag {:02X}", body[at])));
+            }
+            let ack = body[at + 1] & 0x07;
+            if ack != ACK_OK {
+                return Err(SwdError::new("drw read", format!("ack {ack:#04X}")));
+            }
+            values.push(u32::from_le_bytes([
+                body[at + 2],
+                body[at + 3],
+                body[at + 4],
+                body[at + 5],
+            ]));
         }
-        self.dp_write(DP_SELECT, space.select(shape.ap_number, space.drw()))?;
+        Ok(values)
+    }
+
+    /// Check the acknowledge of every write in a reply.
+    fn expect_write_acks(body: &[u8], count: usize) -> SwdResult<()> {
+        for index in 0..count {
+            let at = index * 2;
+            if at + 1 >= body.len() {
+                return Err(SwdError::new(
+                    "write reply",
+                    format!("wanted {count} acknowledges, got {body:02X?}"),
+                ));
+            }
+            if body[at] != SWD_OP_REG_WRITE {
+                return Err(SwdError::new(
+                    "write reply",
+                    format!("word {index}: tag {:02X}", body[at]),
+                ));
+            }
+            let ack = body[at + 1] & 0x07;
+            if ack != ACK_OK {
+                return Err(SwdError::new(
+                    "write reply",
+                    format!("word {index}: ack {ack:#04X}"),
+                ));
+            }
+        }
         Ok(())
     }
 
     /// Read one word of target memory.
     pub fn read_word(&self, shape: PortShape, address: u32) -> SwdResult<u32> {
-        self.prepare(shape, address)?;
+        self.ensure_prepared(shape, CSW_32BIT)?;
 
-        // The first read starts the transfer and hands back the previous result.
-        let (ack, _) = self.read_raw(true, 0x0C)?;
-        if ack != ACK_OK {
-            return Err(SwdError::new("drw read", format!("ack {ack:#04X}")));
-        }
-        self.dp_read(DP_RDBUFF)
+        // The address, the read and the buffer fetch travel as one packet: the
+        // operations in a group run in order, so by the time the buffer register
+        // is read the access port has already filled it. Splitting them costs a
+        // whole round trip for the second half.
+        let mut operations = Vec::with_capacity(27);
+        Self::push_reg_write(&mut operations, true, 0x04, address);
+        Self::push_reg_read(&mut operations, true, 0x0C);
+        Self::push_reg_read(&mut operations, false, DP_RDBUFF);
+        let body = self.run_group(&operations, 17)?;
+
+        Ok(Self::take_buffered_reads(&body, 1)?[0])
     }
 
     // -- core control ------------------------------------------------------
@@ -888,6 +1015,9 @@ impl Ch347Swd {
     /// Used when handing it back: a core left stopped part way through a routine
     /// has a program counter pointing into memory that no longer means anything.
     pub fn reset_core(&self, shape: PortShape) -> SwdResult<()> {
+        // A reset clears the access port's control register along with
+        // everything else, so the cached setup has to go.
+        self.prepared.set(None);
         self.write_word(shape, AIRCR, AIRCR_RESET)
     }
 
@@ -1044,12 +1174,15 @@ impl Ch347Swd {
     /// Used to check what address the access port actually uses: if it ignores
     /// the low address bit, a read at the next halfword returns the one before.
     pub fn read_halfword(&self, shape: PortShape, address: u32) -> SwdResult<u16> {
-        self.prepare_sized(shape, address, CSW_16BIT)?;
-        let (ack, _) = self.read_raw(true, 0x0C)?;
-        if ack != ACK_OK {
-            return Err(SwdError::new("drw read", format!("ack {ack:#04X}")));
-        }
-        Ok(self.dp_read(DP_RDBUFF)? as u16)
+        self.ensure_prepared(shape, CSW_16BIT)?;
+
+        let mut operations = Vec::with_capacity(27);
+        Self::push_reg_write(&mut operations, true, 0x04, address);
+        Self::push_reg_read(&mut operations, true, 0x0C);
+        Self::push_reg_read(&mut operations, false, DP_RDBUFF);
+        let body = self.run_group(&operations, 17)?;
+
+        Ok(Self::take_buffered_reads(&body, 1)?[0] as u16)
     }
 
     /// Write one halfword of target memory.
@@ -1057,23 +1190,24 @@ impl Ch347Swd {
     /// A part that only accepts halfword writes to its flash rejects anything
     /// wider, so the access size has to match what it expects.
     pub fn write_halfword(&self, shape: PortShape, address: u32, value: u16) -> SwdResult<()> {
-        self.prepare_sized(shape, address, CSW_16BIT)?;
-        let ack = self.write_raw(true, 0x0C, u32::from(value))?;
-        if ack != ACK_OK {
-            return Err(SwdError::new("drw write", format!("ack {ack:#04X}")));
-        }
-        Ok(())
+        self.ensure_prepared(shape, CSW_16BIT)?;
+
+        let mut operations = Vec::with_capacity(18);
+        Self::push_reg_write(&mut operations, true, 0x04, address);
+        Self::push_reg_write(&mut operations, true, 0x0C, u32::from(value));
+        let body = self.run_group(&operations, 5)?;
+        Self::expect_write_acks(&body, 2)
     }
 
     /// Write one word of target memory.
     pub fn write_word(&self, shape: PortShape, address: u32, value: u32) -> SwdResult<()> {
-        self.prepare(shape, address)?;
+        self.ensure_prepared(shape, CSW_32BIT)?;
 
-        let ack = self.write_raw(true, 0x0C, value)?;
-        if ack != ACK_OK {
-            return Err(SwdError::new("drw write", format!("ack {ack:#04X}")));
-        }
-        Ok(())
+        let mut operations = Vec::with_capacity(18);
+        Self::push_reg_write(&mut operations, true, 0x04, address);
+        Self::push_reg_write(&mut operations, true, 0x0C, value);
+        let body = self.run_group(&operations, 5)?;
+        Self::expect_write_acks(&body, 2)
     }
 
     /// Move bytes through the RP2350 QSPI passthrough.
@@ -1391,8 +1525,42 @@ mod tests {
         assert_eq!(start.body, 2);
     }
 
-    // ---- address port selection -----------------------------------------
+    // ---- reply layout for a folded read ----------------------------------
+    //
+    // A read is one packet: the address write, the access, then the buffer
+    // fetch. The reply is therefore three concatenated replies, and the value
+    // lives in the third. The offsets below are the whole point of these tests.
 
+    #[test]
+    fn a_folded_read_takes_the_value_from_the_buffer_reply() {
+        let body = [
+            0xA0, 0x01, // address write acknowledged
+            0xA2, 0x01, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, // the access port's own reply
+            0xA2, 0x01, 0x78, 0x56, 0x34, 0x12, 0x01, // the buffer, which holds the value
+        ];
+        let values = Ch347Swd::take_buffered_reads(&body, 1).expect("a complete reply must parse");
+        assert_eq!(values, vec![0x1234_5678]);
+    }
+
+    #[test]
+    fn a_folded_read_reports_an_unacknowledged_write() {
+        // The access port replied with WAIT rather than OK.
+        let body = [
+            0xA0, 0x02, 0xA2, 0x01, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xA2, 0x01, 0x78, 0x56, 0x34,
+            0x12, 0x01,
+        ];
+        assert!(Ch347Swd::take_buffered_reads(&body, 1).is_err());
+    }
+
+    #[test]
+    fn a_folded_read_reports_a_truncated_reply() {
+        let body = [
+            0xA0, 0x01, 0xA2, 0x01, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xA2, 0x01,
+        ];
+        assert!(Ch347Swd::take_buffered_reads(&body, 1).is_err());
+    }
+
+    // ---- address port selection -----------------------------------------
     #[test]
     fn adiv5_puts_the_port_in_the_top_byte_and_keeps_the_register_low() {
         assert_eq!(AddressSpace::Adiv5.select(0, ADIV5_CSW), 0x00);

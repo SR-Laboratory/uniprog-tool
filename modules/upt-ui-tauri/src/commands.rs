@@ -1169,11 +1169,29 @@ const SWD_ID_SOURCES: &[(u32, u32, &str)] = &[
 /// Kept as a plain function rather than a command so the ordinary chip
 /// detection can reuse it: from a user's point of view a part reached over its
 /// debug port is detected the same way as any other chip.
+/// Identify the part, trying the fast clock first.
+///
+/// The fastest clock the adapter offers is measured at twice the write
+/// throughput of one megahertz on the part this was written for. A clock that
+/// high turns a long cable or a slow part into *no answer at all* rather than a
+/// slow one, so a failed attempt costs one retry and only happens when the fast
+/// one found nothing.
 fn swd_identify(
     state: &Mutex<AppState>,
     router: &mut HalRouter,
 ) -> Result<SwdIdentifyResult, String> {
-    log_info("swd_identify: 开始识别");
+    match swd_identify_at(state, router, 0) {
+        Ok(result) if result.matched => Ok(result),
+        _ => swd_identify_at(state, router, 1),
+    }
+}
+
+fn swd_identify_at(
+    state: &Mutex<AppState>,
+    router: &mut HalRouter,
+    divider: u16,
+) -> Result<SwdIdentifyResult, String> {
+    log_info(&format!("swd_identify: 开始识别（divider {divider}）"));
 
     let selection = match ensure_debug_selection(state, router) {
         Ok(selection) => selection,
@@ -1190,7 +1208,7 @@ fn swd_identify(
             })
         }
     };
-    router.swd_enter(&selection.adapter, &selection.device_id, 1)?;
+    router.swd_enter(&selection.adapter, &selection.device_id, divider)?;
 
     // The shape that answers the debug port is not necessarily the one that
     // reaches the access port behind it: a part can answer on the wrong layout
