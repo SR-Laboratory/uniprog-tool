@@ -954,14 +954,42 @@ impl Ch347Swd {
     }
 
     /// Stop the core, leaving it where it is.
+    ///
+    /// A halt request is answered at an instruction boundary, which assumes the
+    /// core is executing something it can finish. A blank part has no vector
+    /// table, so the moment it is let go it faults into lockup and never reaches
+    /// a boundary. Holding the halt request across a reset stops it before the
+    /// first instruction instead, which does not depend on the part's contents.
+    ///
+    /// Whatever the status register last said travels in the error: "did not
+    /// stop" alone cannot tell a locked-up core from one whose status was never
+    /// read at all.
     pub fn halt_core(&self, shape: PortShape) -> SwdResult<()> {
         self.write_word(shape, DHCSR, DHCSR_KEY | DHCSR_ENABLE | DHCSR_HALT)?;
+        let mut last = 0u32;
         for _ in 0..1000 {
-            if self.debug_status(shape)? & DHCSR_STATUS_HALTED != 0 {
+            last = self.debug_status(shape)?;
+            if last & DHCSR_STATUS_HALTED != 0 {
                 return Ok(());
             }
         }
-        Err(SwdError::new("halt", "the core did not stop".to_string()))
+
+        // Still running or locked up. Reset the part with the halt request
+        // already asserted, then ask it again.
+        self.write_word(shape, DHCSR, DHCSR_KEY | DHCSR_ENABLE | DHCSR_HALT)?;
+        self.reset_core(shape)?;
+        self.write_word(shape, DHCSR, DHCSR_KEY | DHCSR_ENABLE | DHCSR_HALT)?;
+        for _ in 0..1000 {
+            last = self.debug_status(shape)?;
+            if last & DHCSR_STATUS_HALTED != 0 {
+                return Ok(());
+            }
+        }
+
+        Err(SwdError::new(
+            "halt",
+            format!("the core did not stop; DHCSR reads 0x{last:08X}"),
+        ))
     }
 
     /// Let the core run again.
