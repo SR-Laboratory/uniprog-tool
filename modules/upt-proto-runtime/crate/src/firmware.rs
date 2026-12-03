@@ -46,7 +46,7 @@ pub fn load_firmware_file(path: &str) -> Result<(Vec<u8>, &'static str), String>
         .unwrap_or_default();
 
     if IHEX_EXTENSIONS.contains(&ext.as_str()) {
-        return parse_intel_hex(&raw).map(|bytes| (bytes, "Intel HEX"));
+        return parse_intel_hex(&raw).map(|(bytes, wrapped)| (bytes, hex_format(wrapped)));
     }
     if SREC_EXTENSIONS.contains(&ext.as_str()) {
         return parse_srec(&raw).map(|bytes| (bytes, "Motorola S-record"));
@@ -68,7 +68,7 @@ pub fn load_firmware_file(path: &str) -> Result<(Vec<u8>, &'static str), String>
         return parse_uf2(&raw).map(|bytes| (bytes, "UF2"));
     }
     if looks_like_intel_hex(&raw) {
-        return parse_intel_hex(&raw).map(|bytes| (bytes, "Intel HEX"));
+        return parse_intel_hex(&raw).map(|(bytes, wrapped)| (bytes, hex_format(wrapped)));
     }
     if looks_like_srec(&raw) {
         // A raw image can theoretically start with `S` followed by a digit;
@@ -78,6 +78,16 @@ pub fn load_firmware_file(path: &str) -> Result<(Vec<u8>, &'static str), String>
         }
     }
     Ok((raw, "原始镜像"))
+}
+
+fn hex_format(wrapped: bool) -> &'static str {
+    if wrapped {
+        // The name travels to the log, so this is where a picture the producer
+        // built by restarting the address at every 64 KiB announces itself.
+        "Intel HEX（地址回卷，已按连续镜像拼接）"
+    } else {
+        "Intel HEX"
+    }
 }
 
 fn trim_ascii(line: &[u8]) -> &[u8] {
@@ -125,12 +135,17 @@ fn looks_like_intel_hex(data: &[u8]) -> bool {
     trim_ascii(data).first() == Some(&b':')
 }
 
-fn parse_intel_hex(data: &[u8]) -> Result<Vec<u8>, String> {
+fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
     let mut image: Vec<u8> = Vec::new();
     let mut linear_base: u64 = 0;
     let mut segment_base: u64 = 0;
     let mut saw_data = false;
     let mut saw_eof = false;
+    // Where the previous data record landed, and the base it was relative to.
+    // Kept so an address that restarts can be told apart from a real jump.
+    let mut last_addr: u64 = 0;
+    let mut last_base: u64 = 0;
+    let mut wrapped = false;
 
     for (line_no, raw_line) in data.split(|&b| b == b'\n').enumerate() {
         let line = trim_ascii(raw_line);
@@ -173,6 +188,19 @@ fn parse_intel_hex(data: &[u8]) -> Result<Vec<u8>, String> {
         let payload = &record[4..4 + count];
         match rectype {
             0x00 => {
+                // A record address is sixteen bits, so anything past 64 KiB has
+                // to be expressed with extended-address records. Some producers
+                // leave those out and simply restart the address every 64 KiB.
+                // Concatenating the runs is the only reading that keeps the
+                // data: writing them all at the same addresses -- what happened
+                // before -- let the last run overwrite every earlier one, so a
+                // 256 KiB image whose tail was blank came back as 64 KiB of FF.
+                if saw_data && linear_base + segment_base == last_base && addr < last_addr {
+                    linear_base += 0x1_0000;
+                    wrapped = true;
+                }
+                last_base = linear_base + segment_base;
+                last_addr = addr;
                 let start = (linear_base + segment_base + addr) as usize;
                 fill_to(&mut image, start + count)?;
                 image[start..start + count].copy_from_slice(payload);
@@ -211,7 +239,7 @@ fn parse_intel_hex(data: &[u8]) -> Result<Vec<u8>, String> {
     if !saw_data {
         return Err("Intel HEX 文件没有数据记录".into());
     }
-    Ok(image)
+    Ok((image, wrapped))
 }
 
 // ────────────────────────── Motorola S-record ──────────────────────────
@@ -425,11 +453,32 @@ mod tests {
         text.push_str(":020000040001F9\n"); // linear base 0x00010000
         text.push_str(&write_record(&[0x12, 0x34], 0x0100, 0x00));
         text.push_str(":00000001FF\n");
-        let image = parse_intel_hex(text.as_bytes()).unwrap();
+        let (image, wrapped) = parse_intel_hex(text.as_bytes()).unwrap();
         assert_eq!(image.len(), 0x10102);
         assert_eq!(image[0], 0xFF);
         assert_eq!(image[0x10100], 0x12);
         assert_eq!(image[0x10101], 0x34);
+        assert!(!wrapped, "an explicit base is not a wrap");
+    }
+
+    #[test]
+    fn intel_hex_concatenates_a_file_that_restarts_its_address() {
+        // No extended-address records: the address restarts at 0 for the second
+        // 64 KiB run, which is how some producers write an image larger than a
+        // record address can express. Writing both runs at the same addresses
+        // would keep only the last one.
+        let mut text = String::new();
+        text.push_str(&write_record(&[0xAA, 0xBB], 0x0000, 0x00));
+        text.push_str(&write_record(&[0xCC, 0xDD], 0xFFFE, 0x00));
+        text.push_str(&write_record(&[0x11, 0x22], 0x0000, 0x00));
+        text.push_str(":00000001FF\n");
+
+        let (image, wrapped) = parse_intel_hex(text.as_bytes()).unwrap();
+        assert!(wrapped);
+        assert_eq!(image.len(), 0x10000 + 2);
+        assert_eq!([image[0], image[1]], [0xAA, 0xBB]);
+        assert_eq!([image[0xFFFE], image[0xFFFF]], [0xCC, 0xDD]);
+        assert_eq!([image[0x10000], image[0x10001]], [0x11, 0x22]);
     }
 
     #[test]
