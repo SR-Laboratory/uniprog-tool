@@ -563,8 +563,6 @@ const en: MessageRecord = {
   'status.connected': 'Connected',
   'status.disconnected': 'Disconnected',
   'status.noFile': 'No file loaded',
-
-    'Erase and verify use the address and length above; write and verify read the file you choose.',
 }
 
 export const messages: Record<Locale, MessageRecord> = { zh, en }
