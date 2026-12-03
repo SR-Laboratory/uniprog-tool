@@ -94,7 +94,7 @@ export function useSpiNor() {
       // A part reached over its debug port needs the shape identification
       // settled on for every later read or write, so it is kept rather than
       // looked up again at each step.
-      let chosenModel: string | null = null
+      let chosen: SwdModelChoice | null = null
       store.swdTarget = null
       if (result.info?.protocol === 'SWD') {
         try {
@@ -105,9 +105,8 @@ export function useSpiNor() {
           // than picking one and leaving the user to find the right entry in a
           // list afterwards.
           if (identified.matched && identified.models.length > 1) {
-            const chosen = await store.askSwdModel(identified.models)
+            chosen = await store.askSwdModel(identified.models)
             if (chosen) {
-              chosenModel = chosen.model
               store.addLog(`已选择型号 ${chosen.model}（${identified.models.length} 个候选）`, 'info')
             } else {
               store.addLog(`沿用自动识别结果（${identified.models.length} 个候选未区分）`, 'warn')
@@ -125,13 +124,16 @@ export function useSpiNor() {
           result.info.protocol,
           result.info.vendor,
         )
-        // The chosen part names the model; the capacity stays whatever the part
-        // itself reports, which is the only source that survives a remarked die.
-        store.selectedModel = chosenModel ?? result.info.model
-        store.detectedChipSize = result.info.size
-        store.chipDetails = result.info
+        // Capacity and page size come from the part the user picked. Left at the
+        // first candidate's values they would drive the erase range and the page
+        // step of a different density than the one on the bench.
+        store.chipDetails = chosen
+          ? { ...result.info, model: chosen.model, size: chosen.size, page: chosen.page }
+          : result.info
+        store.selectedModel = store.chipDetails.model
+        store.detectedChipSize = store.chipDetails.size
         store.chipDetected = true
-        fillHexWithFF(result.info.size)
+        fillHexWithFF(store.chipDetails.size)
       } else {
         store.chipDetected = false
         store.detectedChipSize = 0
