@@ -94,11 +94,25 @@ export function useSpiNor() {
       // A part reached over its debug port needs the shape identification
       // settled on for every later read or write, so it is kept rather than
       // looked up again at each step.
+      let chosenModel: string | null = null
       store.swdTarget = null
       if (result.info?.protocol === 'SWD') {
         try {
           const identified = await swdDetectChip()
           store.swdTarget = identified.matched ? identified : null
+          // One device id answers for a whole density class, so the identification
+          // names every part that shares it. Ask which one is on the bench rather
+          // than picking one and leaving the user to find the right entry in a
+          // list afterwards.
+          if (identified.matched && identified.models.length > 1) {
+            const chosen = await store.askSwdModel(identified.models)
+            if (chosen) {
+              chosenModel = chosen.model
+              store.addLog(`已选择型号 ${chosen.model}（${identified.models.length} 个候选）`, 'info')
+            } else {
+              store.addLog(`沿用自动识别结果（${identified.models.length} 个候选未区分）`, 'warn')
+            }
+          }
         } catch {
           store.swdTarget = null
         }
@@ -111,7 +125,9 @@ export function useSpiNor() {
           result.info.protocol,
           result.info.vendor,
         )
-        store.selectedModel = result.info.model
+        // The chosen part names the model; the capacity stays whatever the part
+        // itself reports, which is the only source that survives a remarked die.
+        store.selectedModel = chosenModel ?? result.info.model
         store.detectedChipSize = result.info.size
         store.chipDetails = result.info
         store.chipDetected = true

@@ -46,6 +46,10 @@ const zh: MessageRecord = {
   'action.confirm': '确定',
   'action.saveBin': '保存 BIN',
   'action.saveHex': '保存 HEX',
+  'swdPick.title': '这颗芯片是哪个型号？',
+  'swdPick.hint': '这个器件 ID 对应多个型号，器件本身无法区分。请选择你手上这一颗：',
+  'swdPick.page': '页',
+  'swdPick.keepAutomatic': '沿用自动识别',
 
   // Sections
   'section.programmer': '编程器',
@@ -322,6 +326,11 @@ const en: MessageRecord = {
   'action.confirm': 'OK',
   'action.saveBin': 'Save BIN',
   'action.saveHex': 'Save HEX',
+  'swdPick.title': 'Which part is this?',
+  'swdPick.hint':
+    'This device id answers for several parts and the part itself cannot tell them apart. Choose the one you have:',
+  'swdPick.page': 'page',
+  'swdPick.keepAutomatic': 'Keep the automatic pick',
 
   // Sections
   'section.programmer': 'Programmer',

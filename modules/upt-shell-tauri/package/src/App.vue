@@ -10,6 +10,7 @@ import ToolBar from '@/components/ToolBar.vue'
 import PluginHexViewer from '@/components/PluginHexViewer.vue'
 import LogConsole from '@/components/LogConsole.vue'
 import StatusBar from '@/components/StatusBar.vue'
+import SwdModelPicker from '@/components/SwdModelPicker.vue'
 
 const store = useProgStore()
 const appWindow = getCurrentWindow()
@@ -256,6 +257,9 @@ async function fitWindowToSidebar() {
     </div>
 
     <StatusBar />
+
+    <!-- Identification asks which part it is when several share the device id. -->
+    <SwdModelPicker />
 
     <!-- 运行中关闭确认（红色，无需输入） -->
     <Transition name="fade">

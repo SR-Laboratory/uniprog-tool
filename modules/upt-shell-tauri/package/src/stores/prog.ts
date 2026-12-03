@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { call, onEvent } from '@/services/ipc'
 import { t } from '@/i18n'
 import { useSettingsStore } from '@/stores/settings'
+import type { SwdModelChoice } from '@/services/swd'
 
 export interface DetectedChipInfo {
   id: string
@@ -91,6 +92,34 @@ export const useProgStore = defineStore('prog', () => {
   const chipDetails = ref<DetectedChipInfo | null>(null)
   // Kept from identification so a later read or write does not have to repeat
   // it, and so the shape and the part it belongs to cannot drift apart.
+  /// A question the shell has to answer before identification can finish.
+  ///
+  /// One device id answers for a whole density class, so identification comes
+  /// back with every part number that shares it and nothing in the part itself
+  /// to tell them apart. Asking is the only way to name the right one; picking
+  /// the first and hoping is what made the user hunt through a list afterwards.
+  const swdModelPrompt = shallowRef<SwdModelChoice[] | null>(null)
+  let swdModelAnswer: ((choice: SwdModelChoice | null) => void) | null = null
+
+  /// Ask which part this is, resolving with the choice or with null to keep the
+  /// automatic answer.
+  function askSwdModel(models: SwdModelChoice[]): Promise<SwdModelChoice | null> {
+    // A second question would leave the first caller waiting forever.
+    swdModelAnswer?.(null)
+    swdModelPrompt.value = models
+    return new Promise((resolve) => {
+      swdModelAnswer = resolve
+    })
+  }
+
+  /// Answer the open question, if there is one.
+  function answerSwdModel(choice: SwdModelChoice | null) {
+    const answer = swdModelAnswer
+    swdModelAnswer = null
+    swdModelPrompt.value = null
+    answer?.(choice)
+  }
+
   const swdTarget = ref<SwdTarget | null>(null)
   const VCC_LEVELS = [1200, 1800, 2500, 3300]
   const vccChipMv = computed<number | null>(() => {
@@ -678,6 +707,9 @@ export const useProgStore = defineStore('prog', () => {
     chipInfo,
     chipDetails,
     swdTarget,
+    swdModelPrompt,
+    askSwdModel,
+    answerSwdModel,
     isRunning,
     currentOp,
     progress,
