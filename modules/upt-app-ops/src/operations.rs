@@ -1165,7 +1165,6 @@ pub fn verify_chip(
 /// Open a [`SidecarNor`], run `f`, and always close the session once before
 /// returning. A failed close is deliberately ignored so it can never mask the
 /// operation's own result.
-#[allow(dead_code)] // not wired into a Tauri command yet; exercised by tests
 fn with_sidecar_nor<'a, T>(
     router: &'a mut HalRouter,
     selection: &SidecarSelection,
@@ -1177,7 +1176,6 @@ fn with_sidecar_nor<'a, T>(
     result
 }
 
-#[allow(dead_code)] // not wired into a Tauri command yet; exercised by tests
 pub fn sidecar_erase_chip(
     router: &mut HalRouter,
     selection: &SidecarSelection,
@@ -1188,7 +1186,6 @@ pub fn sidecar_erase_chip(
     })
 }
 
-#[allow(dead_code)] // not wired into a Tauri command yet; exercised by tests
 pub fn sidecar_read_chip(
     router: &mut HalRouter,
     selection: &SidecarSelection,
@@ -1210,7 +1207,6 @@ pub fn sidecar_read_chip(
     })
 }
 
-#[allow(dead_code)] // not wired into a Tauri command yet; exercised by tests
 pub fn sidecar_write_chip(
     router: &mut HalRouter,
     selection: &SidecarSelection,
@@ -1238,7 +1234,6 @@ pub fn sidecar_write_chip(
     })
 }
 
-#[allow(dead_code)] // not wired into a Tauri command yet; exercised by tests
 pub fn sidecar_verify_chip(
     router: &mut HalRouter,
     selection: &SidecarSelection,
