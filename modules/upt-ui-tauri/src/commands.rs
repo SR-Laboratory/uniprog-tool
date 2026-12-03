@@ -35,6 +35,18 @@ struct SidecarProbeResult {
 
 // ═══════════════════════════════ Tauri commands ══════════════════════════════
 
+/// A path in the form the chip library takes, or why it cannot be used.
+///
+/// Every caller below runs this while holding the `AppState` mutex, where the
+/// conversion used to be an `unwrap`: a panic would poison the mutex, and every
+/// later command that takes the lock would fail, leaving the process broken
+/// until it was restarted. A path that is not valid Unicode is an ordinary
+/// error instead.
+fn path_str(path: &std::path::Path) -> Result<&str, String> {
+    path.to_str()
+        .ok_or_else(|| format!("路径不是有效的 Unicode: {}", path.display()))
+}
+
 #[tauri::command]
 fn load_chip_lib(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     let mut s = state.lock().map_err(|e| e.to_string())?;
@@ -45,7 +57,7 @@ fn load_chip_lib(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     let base = exe_dir();
     let xml_path = base.join("chiplib.xml");
     let bin_path = base.join("chiplib.bin");
-    let lib = chiplib::Chiplib::load_auto(xml_path.to_str().unwrap(), bin_path.to_str().unwrap())?;
+    let lib = chiplib::Chiplib::load_auto(path_str(&xml_path)?, path_str(&bin_path)?)?;
     log_info(&format!(
         "load_chip_lib: 加载成功，共 {} 条芯片记录",
         lib.entry_count()
@@ -574,6 +586,23 @@ fn get_chip_info(
     Ok(chip_info_to_detect(&info))
 }
 
+/// List the protocols the chip library can offer.
+///
+/// `SWD` is in that list because the library carries debug-port parts, but the
+/// four pipelines in `upt_app_ops::operations` (`chip_erase` / `blank_check` /
+/// `read_chip` / `write_chip`) have no `SWD` branch: a selected type of `SWD`
+/// that reached one of them would fall into the catch-all arm and be answered
+/// with "协议 … 暂未实现" (`operations.rs:313`, `:499`, `:701`, `:907`).
+///
+/// What keeps that from being a user-visible failure is the frontend, which
+/// splits on the selected type before any of those commands is called and
+/// routes `SWD` to the debug-port commands in this module (`swd_flash_*`)
+/// instead (`modules/upt-shell-tauri/package/src/services/spiNor.ts`,
+/// `swdActive`).
+/// So the dispatch responsibility for this protocol lives in the frontend:
+/// changing how that split works can silently drop `SWD` back onto the
+/// catch-all path. Giving the pipelines their own `SWD` branch would move the
+/// responsibility back into the backend, where this list promises it.
 #[tauri::command]
 fn get_chip_types(state: State<'_, Mutex<AppState>>) -> Result<Vec<String>, String> {
     let s = state.lock().map_err(|e| e.to_string())?;
@@ -658,7 +687,7 @@ fn convert_chip_lib(state: State<'_, Mutex<AppState>>) -> Result<String, String>
     let xml_path = base.join("chiplib.xml");
     let bin_path = base.join("chiplib.bin");
 
-    chiplib::Chiplib::convert_xml_to_bin(xml_path.to_str().unwrap(), bin_path.to_str().unwrap())?;
+    chiplib::Chiplib::convert_xml_to_bin(path_str(&xml_path)?, path_str(&bin_path)?)?;
     Ok(format!("芯片库已成功转换为 {}", bin_path.display()))
 }
 
@@ -672,9 +701,9 @@ fn import_chip_db(
     let base = exe_dir();
     let bin_path = base.join("chiplib.bin");
 
-    let mut lib = chiplib::Chiplib::load_bin(bin_path.to_str().unwrap())?;
+    let mut lib = chiplib::Chiplib::load_bin(path_str(&bin_path)?)?;
     let stats = lib.import_imsprog_dat(&dat_path)?;
-    lib.save_bin(bin_path.to_str().unwrap())?;
+    lib.save_bin(path_str(&bin_path)?)?;
     s.lib = Some(lib);
 
     Ok(ChipDbImportReport {
@@ -1362,7 +1391,12 @@ async fn swd_read_chip(
     router.swd_power_up(&selection.adapter, &selection.device_id)?;
 
     // Reads are whole words, so the run is taken up to a word boundary and
-    // trimmed to what was asked for afterwards.
+    // trimmed to what was asked for afterwards. The length arrives from the
+    // caller and becomes both an allocation and a byte count, so it is bounded
+    // here: an unchecked value either overflows the arithmetic below or asks
+    // for memory that cannot be had, and the failure would surface far from the
+    // request that caused it.
+    checked_read_length(length)?;
     let words = length.div_ceil(4);
     let total = words * 4;
     const CHUNK: usize = 64 * 1024;
@@ -1409,6 +1443,9 @@ async fn swd_read_memory(
     wake: String,
     clear_errors: bool,
 ) -> Result<Vec<u8>, String> {
+    // The same bound the bulk read applies, for the same reason: this length
+    // travels to the sidecar and becomes an allocation there.
+    checked_read_length(length)?;
     let shape = SwdPortShape::custom_from(&address_space, ap_number, &wake, clear_errors)?;
     let mut router = router_state.lock().map_err(|e| e.to_string())?;
     // The same selection the other debug commands use: it picks the adapter when
@@ -1536,6 +1573,40 @@ fn parked_external_flash(family: &str) -> String {
          其余内部 Flash 家族的控制寄存器布局也还没有描述。\
          目前只有 STM32 的内部 Flash 可以擦写。"
     )
+}
+
+/// A read length that arrived from the caller, or why it cannot be served.
+///
+/// Both the bulk read and the memory read take a length straight from IPC and
+/// turn it into an allocation and a byte count. An unchecked value either
+/// overflows the arithmetic or asks for memory that cannot be had, and the
+/// failure would surface far from the request that caused it.
+fn checked_read_length(length: usize) -> Result<usize, String> {
+    if length == 0 || length > upt_devices::target::MAX_TRANSFER_BYTES {
+        return Err(format!(
+            "读取长度必须在 1..={} 之间，收到 {length}",
+            upt_devices::target::MAX_TRANSFER_BYTES
+        ));
+    }
+    Ok(length)
+}
+
+#[cfg(test)]
+mod read_length_tests {
+    use super::checked_read_length;
+    use upt_devices::target::MAX_TRANSFER_BYTES;
+
+    #[test]
+    fn a_read_length_is_bounded_at_both_ends() {
+        assert!(checked_read_length(0).is_err());
+        assert!(checked_read_length(1).is_ok());
+        assert!(checked_read_length(3).is_ok());
+        assert!(checked_read_length(MAX_TRANSFER_BYTES).is_ok());
+        assert!(checked_read_length(MAX_TRANSFER_BYTES + 1).is_err());
+        // The value that used to overflow the word arithmetic had to be huge
+        // before it could: the bound now refuses it long before that.
+        assert!(checked_read_length(usize::MAX).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -1692,7 +1763,7 @@ async fn swd_flash_write(
 async fn swd_flash_verify(
     state: State<'_, Mutex<AppState>>,
     router_state: State<'_, Mutex<HalRouter>>,
-    _ui: State<'_, Arc<dyn UiHost>>,
+    ui: State<'_, Arc<dyn UiHost>>,
     address: u32,
     path: String,
     family: String,
@@ -1716,10 +1787,30 @@ async fn swd_flash_verify(
     // space once programming is done, so the comparison does not care how it got
     // there. The bulk read is used rather than the per-word one, which costs
     // seven exchanges a word and would take hours on a whole part.
-    let words = bytes.len().div_ceil(4);
-    let mut read_back = router
-        .swd_read_words(&selection.adapter, &selection.device_id, address, words)
-        .map_err(|error| format!("校验读取失败: {error}"))?;
+    //
+    // The run is taken in chunks rather than in one call so the comparison can
+    // report progress while it runs: a whole image otherwise travels back as a
+    // single response and the bar only moves once, at the end. The last chunk is
+    // rounded up to a whole word because that is what a read returns; the excess
+    // is trimmed below.
+    let total = bytes.len();
+    const CHUNK: usize = 64 * 1024;
+    let mut read_back = Vec::with_capacity(total);
+    let mut done = 0usize;
+    while done < total {
+        let take = CHUNK.min(total - done);
+        let chunk = router
+            .swd_read_words(
+                &selection.adapter,
+                &selection.device_id,
+                address.wrapping_add(done as u32),
+                take.div_ceil(4),
+            )
+            .map_err(|error| format!("校验读取失败: {error}"))?;
+        read_back.extend_from_slice(&chunk);
+        done += take;
+        ui.emit(UiEvent::progress("verify", done as u64, total as u64));
+    }
     read_back.truncate(bytes.len());
 
     if read_back.len() != bytes.len() {
