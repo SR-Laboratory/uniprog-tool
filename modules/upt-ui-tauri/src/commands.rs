@@ -1495,13 +1495,67 @@ fn ensure_debug_selection(
     })
 }
 
-/// Whether a part's flash is reached through an internal controller.
+/// Which route a family's flash has to be programmed through.
 ///
 /// The two kinds have nothing in common beyond the entry point: an internal
 /// flash is programmed through a controller the part provides, while an external
 /// one is driven with serial flash commands through a bridge.
-fn has_internal_flash(family: &str) -> bool {
-    family.starts_with("STM32")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlashRoute {
+    /// Programmed through a controller the part provides.
+    Internal,
+    /// Serial flash commands through the part's own bridge.
+    ///
+    /// **Parked.** The transport for this route has only ever been exercised on
+    /// one part, and what it does to a flash is not reversible, so it refuses
+    /// rather than half works. The code below each branch is kept as it was and
+    /// still compiled -- it is not commented out precisely so that it keeps
+    /// being checked -- and re-enabling the route means returning `External`
+    /// here, which is why the variant does not exist yet.
+    ///
+    /// Families that land here: the RP2 parts, whose flash sits behind the XIP
+    /// window, and the ones whose controller layout has not been described yet.
+    ExternalParked,
+}
+
+fn flash_route(family: &str) -> FlashRoute {
+    if family.starts_with("STM32") {
+        return FlashRoute::Internal;
+    }
+    // PARKED-UNTIL: a transport for the external route has been debugged on a
+    // part, and the controller layouts of the other internal-flash families have
+    // been described. Both of those are separate pieces of work.
+    FlashRoute::ExternalParked
+}
+
+/// Why a family's flash cannot be programmed yet.
+fn parked_external_flash(family: &str) -> String {
+    format!(
+        "暂未启用：{family} 的 Flash 路径还在调试中。\
+         外部 Flash（RP2 的 XIP 窗口之外那片）的传输层尚未在部件上验证，\
+         其余内部 Flash 家族的控制寄存器布局也还没有描述。\
+         目前只有 STM32 的内部 Flash 可以擦写。"
+    )
+}
+
+#[cfg(test)]
+mod flash_route_tests {
+    use super::{flash_route, FlashRoute};
+
+    #[test]
+    fn only_the_internal_controller_route_is_open() {
+        // The one family whose controller layout has been checked against a
+        // reference and exercised on a part.
+        assert_eq!(flash_route("STM32"), FlashRoute::Internal);
+        assert_eq!(flash_route("STM32F1"), FlashRoute::Internal);
+
+        // Everything else refuses. The RP2 parts are parked because their flash
+        // sits behind a bridge nothing has been proved against; the rest because
+        // nobody has described where their controller keeps its registers.
+        assert_eq!(flash_route("RP2"), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("MSPM0"), FlashRoute::ExternalParked);
+        assert_eq!(flash_route(""), FlashRoute::ExternalParked);
+    }
 }
 
 /// Erase the sectors covering a run of flash.
@@ -1525,7 +1579,7 @@ async fn swd_flash_erase(
     let selection = ensure_debug_selection(&state, &mut router)?;
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
 
-    if has_internal_flash(&family) {
+    if flash_route(&family) == FlashRoute::Internal {
         // Both operations on an internal flash go through the sidecar, so the
         // erase and the write that follows it share one implementation and can
         // be checked together.
@@ -1539,6 +1593,14 @@ async fn swd_flash_erase(
             )
             .map_err(|error| format!("擦除失败: {error}"))?;
         return Ok(format!("已擦除 {erased} 字节，从 0x{address:08X} 起"));
+    }
+
+    // PARKED-UNTIL: the external route. Everything below is kept as it was and
+    // still compiled, so it keeps being checked; it is reached only once
+    // `flash_route` stops answering `ExternalParked`. Commenting it out instead
+    // would mean it silently stopped being verified.
+    if flash_route(&family) == FlashRoute::ExternalParked {
+        return Err(parked_external_flash(&family));
     }
 
     let internal = address.wrapping_sub(RP2350_XIP_BASE);
@@ -1582,7 +1644,7 @@ async fn swd_flash_write(
     let selection = ensure_debug_selection(&state, &mut router)?;
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
 
-    if has_internal_flash(&family) {
+    if flash_route(&family) == FlashRoute::Internal {
         // Programming an internal flash means writing one halfword at a time,
         // which the debugger cannot do: this adapter's access port truncates
         // every address to a four byte boundary. The part's own core can, so the
@@ -1605,6 +1667,14 @@ async fn swd_flash_write(
                 .swd_spi_transfer(&selection.adapter, &selection.device_id, tx, dummy, rx)
                 .map_err(|error| upt_devices::swd::SwdError::new("spi transfer", error))
         };
+        // PARKED-UNTIL: the external route. Everything below is kept as it was and
+        // still compiled, so it keeps being checked; it is reached only once
+        // `flash_route` stops answering `ExternalParked`. Commenting it out instead
+        // would mean it silently stopped being verified.
+        if flash_route(&family) == FlashRoute::ExternalParked {
+            return Err(parked_external_flash(&family));
+        }
+
         let internal = address.wrapping_sub(RP2350_XIP_BASE);
         let mut flash = SerialFlash::new(&mut bridge);
         flash
