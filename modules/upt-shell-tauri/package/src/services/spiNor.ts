@@ -675,20 +675,20 @@ export function useSpiNor() {
     store.isRunning = true
     store.currentOp = kind === 'erase' ? '全片擦除' : kind === 'write' ? '写入芯片' : '校验芯片'
     store.progress = 0
-    // Erasing a whole part takes minutes, so the work reports its own progress
-    // rather than leaving the bar undecided. Verifying has nothing to report
-    // until it is done.
-    store.progressIndeterminate = kind === 'verify'
+    // Every kind of work reports its own progress. Erasing a whole part takes
+    // minutes, writing is long too, and verifying reads the part back in chunks
+    // so it can count as it goes. Leaving the bar undecided for any of them
+    // would mean the user sees nothing until the operation is over.
+    store.progressIndeterminate = false
     let unlisten: UnlistenFn | null = null
     try {
-      if (kind !== 'verify') {
-        const event = kind === 'erase' ? 'erase_progress' : 'write_progress'
-        unlisten = await listenProgress(event, (done, total) => {
-          const pct = total > 0 ? Math.floor((done / total) * 100) : 0
-          store.progress = pct
-          store.progressMessage = `${done} / ${total} (${pct}%)`
-        })
-      }
+      const event =
+        kind === 'erase' ? 'erase_progress' : kind === 'write' ? 'write_progress' : 'verify_progress'
+      unlisten = await listenProgress(event, (done, total) => {
+        const pct = total > 0 ? Math.floor((done / total) * 100) : 0
+        store.progress = pct
+        store.progressMessage = `${done} / ${total} (${pct}%)`
+      })
       let message: string
       if (kind === 'erase') {
         store.addLog(`开始擦除 0x${base.toString(16)} 起 ${size} 字节...`)
