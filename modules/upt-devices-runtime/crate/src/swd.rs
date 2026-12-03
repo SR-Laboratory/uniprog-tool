@@ -790,11 +790,17 @@ impl Ch347Swd {
     /// the layout is right.
     pub fn probe_access_port(&self, shape: PortShape) -> SwdResult<()> {
         const AP_IDR: u8 = 0xFC;
+        const DP_RDBUFF: u8 = 0x0C;
         self.ensure_prepared(shape, CSW_32BIT)?;
-        let (ack, idr) = self.read_raw(true, AP_IDR)?;
+        // An access-port read is answered on the transfer after it, so the body
+        // of the read itself carries the previous result. Issue the read here and
+        // fetch the value from the buffer; taking it from the read's own reply is
+        // what made this probe reject every layout.
+        let (ack, _) = self.read_raw(true, AP_IDR)?;
         if ack != ACK_OK {
             return Err(SwdError::new("access port", format!("ack {ack:#04X}")));
         }
+        let idr = self.dp_read(DP_RDBUFF)?;
         if idr == 0 || idr == u32::MAX {
             return Err(SwdError::new(
                 "access port",
