@@ -1,4 +1,10 @@
 import { call, onEvent, onProgress, type UnlistenFn } from '@/services/ipc'
+import {
+  swdDetectChip,
+  swdFlashErase,
+  swdFlashVerify,
+  swdFlashWrite,
+} from '@/services/swd'
 import { useProgStore, type DetectedChipInfo, formatBytes } from '@/stores/prog'
 import { useSettingsStore } from '@/stores/settings'
 
@@ -72,15 +78,31 @@ export function useSpiNor() {
     store.isRunning = true
     store.detectStatus = 'detecting'
     store.currentOp = '检测芯片'
-    store.addLog('正在检测 SPI Flash...')
+    // A part reached over its debug port is identified differently, so the
+    // selected type decides which route the backend takes.
+    store.addLog(store.selectedType === 'SWD' ? '正在识别调试端口…' : '正在检测 SPI Flash...')
     try {
-      const result = (await call('detect_chip')) as {
+      const result = (await call('detect_chip', {
+        protocol: store.selectedType || null,
+      })) as {
         text: string
         info: DetectedChipInfo | null
       }
       store.detectStatus = 'success'
       store.chipInfo = result.text.split('\n')
       store.addLog(result.text, 'success')
+      // A part reached over its debug port needs the shape identification
+      // settled on for every later read or write, so it is kept rather than
+      // looked up again at each step.
+      store.swdTarget = null
+      if (result.info?.protocol === 'SWD') {
+        try {
+          const identified = await swdDetectChip()
+          store.swdTarget = identified.matched ? identified : null
+        } catch {
+          store.swdTarget = null
+        }
+      }
       if (result.info) {
         store.selectedType = result.info.protocol
         store.chipVendors = await store.loadChipVendorsDirect(result.info.protocol)
@@ -426,6 +448,11 @@ export function useSpiNor() {
 
   // ── 全片擦除 ────────────────────────────────────────────────────────────────
   async function eraseChip() {
+    const swdEraseTarget = swdActive()
+    if (swdEraseTarget) {
+      await flashOverSwd(swdEraseTarget, 'erase')
+      return
+    }
     store.isRunning = true
     store.currentOp = '全片擦除'
     store.progress = 0
@@ -545,7 +572,154 @@ export function useSpiNor() {
   }
 
   // ── 读取芯片 ─────────────────────────────────────────────────────────────
+  // ── 调试端口 ────────────────────────────────────────────────────────────────
+  //
+  // A part reached over its debug port keeps its flash in the address space, so
+  // reading it is a plain memory read. Writing and erasing differ by family,
+  // which the backend decides.
+
+  /// Where the flash of a debug target starts in its address space.
+  function swdFlashBase(target: SwdTarget): number {
+    switch (target.family) {
+      case 'RP2':
+        return 0x1000_0000
+      case 'STM32':
+        return 0x0800_0000
+      default:
+        return 0
+    }
+  }
+
+  /// The target to use when the debug protocol is the selected one.
+  function swdActive(): SwdTarget | null {
+    return store.selectedType === 'SWD' ? store.swdTarget : null
+  }
+
+  /// Read a whole part over the debug port.
+  async function readOverSwd(target: SwdTarget) {
+    const size = store.detectedChipSize
+    if (size === 0) {
+      store.addLog('请先检测芯片', 'warn')
+      return
+    }
+
+    store.isRunning = true
+    store.currentOp = '读取芯片'
+    store.progress = 0
+    store.progressMessage = '准备读取...'
+    const opStart = Date.now()
+    store.addLog(`开始读取调试端口，容量 ${size} 字节...`)
+
+    let unlisten: UnlistenFn | null = null
+    try {
+      unlisten = await listenProgress('read_progress', (done, total) => {
+        const pct = total > 0 ? Math.floor((done / total) * 100) : 0
+        store.progress = pct
+        store.progressMessage = withEstimate(
+          `已读取 ${done} / ${total} 字节 (${pct}%)`,
+          opStart,
+          done,
+          total,
+        )
+      })
+      const raw = await call<ArrayBuffer>('swd_read_chip', {
+        address: swdFlashBase(target),
+        length: size,
+        addressSpace: target.addressSpace,
+        apNumber: target.apNumber,
+        wake: target.wake,
+        clearErrors: false,
+      })
+      const bytes = new Uint8Array(raw)
+      store.hexData = bytes
+      store.progress = 100
+      store.progressMessage = '读取完成'
+      store.addLog(`读取完成，共 ${bytes.length} 字节`, 'success')
+    } catch (e: unknown) {
+      autoStepFailed = true
+      store.addLog(`读取失败: ${String(e)}`, 'error')
+      store.progress = 0
+      store.progressMessage = ''
+    } finally {
+      unlisten?.()
+      store.isRunning = false
+      store.currentOp = ''
+    }
+  }
+
+  /// Run one flash operation over the debug port.
+  ///
+  /// Erasing and programming differ by family, which the backend decides from
+  /// the family the identification reported. Writing and verifying compare
+  /// against a file, so one has to have been loaded.
+  async function flashOverSwd(target: SwdTarget, kind: 'erase' | 'write' | 'verify') {
+    const size = store.detectedChipSize
+    if (size === 0) {
+      store.addLog('请先检测芯片', 'warn')
+      return
+    }
+    if (kind !== 'erase' && !store.filePath) {
+      store.addLog('调试端口的写入和校验需要先加载固件文件', 'warn')
+      return
+    }
+
+    const base = swdFlashBase(target)
+    const pageSize = store.chipDetails?.page ?? 1024
+    const shape = {
+      addressSpace: target.addressSpace,
+      apNumber: target.apNumber,
+      wake: target.wake,
+      family: target.family,
+    }
+
+    store.isRunning = true
+    store.currentOp = kind === 'erase' ? '全片擦除' : kind === 'write' ? '写入芯片' : '校验芯片'
+    store.progress = 0
+    // Erasing a whole part takes minutes, so the work reports its own progress
+    // rather than leaving the bar undecided. Verifying has nothing to report
+    // until it is done.
+    store.progressIndeterminate = kind === 'verify'
+    let unlisten: UnlistenFn | null = null
+    try {
+      if (kind !== 'verify') {
+        const event = kind === 'erase' ? 'erase_progress' : 'write_progress'
+        unlisten = await listenProgress(event, (done, total) => {
+          const pct = total > 0 ? Math.floor((done / total) * 100) : 0
+          store.progress = pct
+          store.progressMessage = `${done} / ${total} (${pct}%)`
+        })
+      }
+      let message: string
+      if (kind === 'erase') {
+        store.addLog(`开始擦除 0x${base.toString(16)} 起 ${size} 字节...`)
+        message = await swdFlashErase(shape, base, size, pageSize)
+      } else if (kind === 'write') {
+        store.addLog(`开始写入 ${store.filePath}...`)
+        message = await swdFlashWrite(shape, base, store.filePath, pageSize)
+      } else {
+        store.addLog(`开始校验 ${store.filePath}...`)
+        message = await swdFlashVerify(shape, base, store.filePath, pageSize)
+      }
+      store.addLog(message, 'success')
+      store.progress = 100
+    } catch (e: unknown) {
+      autoStepFailed = true
+      store.addLog(`${store.currentOp}失败: ${String(e)}`, 'error')
+      store.progress = 0
+    } finally {
+      unlisten?.()
+      store.progressIndeterminate = false
+      store.isRunning = false
+      store.currentOp = ''
+    }
+  }
+
   async function readChip() {
+    const target = swdActive()
+    if (target) {
+      await readOverSwd(target)
+      return
+    }
     if (!store.chipDetected || store.detectedChipSize === 0) {
       store.addLog('请先检测芯片', 'warn')
       return
@@ -605,6 +779,11 @@ export function useSpiNor() {
   // 将 HexViewer 中当前的 hexData 写入芯片。
   // 写前应由用户自行完成擦除（Page Program 只能将 1 写成 0，不能反向）。
   async function writeChip(forceSegmented = false) {
+    const swdWriteTarget = swdActive()
+    if (swdWriteTarget) {
+      await flashOverSwd(swdWriteTarget, 'write')
+      return
+    }
     if (!store.hexData || store.hexData.length === 0) {
       store.addLog('HexViewer 中没有数据，请先加载文件或读取芯片', 'warn')
       return
@@ -680,6 +859,11 @@ export function useSpiNor() {
   // ── 校验芯片 ────────────────────────────────────────────────────────────────
   // 读回芯片内容，与 HexViewer 中的 hexData 逐字节对比。
   async function verifyChip() {
+    const swdVerifyTarget = swdActive()
+    if (swdVerifyTarget) {
+      await flashOverSwd(swdVerifyTarget, 'verify')
+      return
+    }
     if (!store.hexData || store.hexData.length === 0) {
       store.addLog('HexViewer 中没有数据，无法校验', 'warn')
       return

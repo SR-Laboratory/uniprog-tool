@@ -31,6 +31,14 @@ export interface LogEntry {
   level: 'info' | 'warn' | 'error' | 'success' | 'functionTest'
 }
 
+/// How a part reached over its debug port has to be addressed.
+export interface SwdTarget {
+  addressSpace: string
+  apNumber: number
+  wake: string
+  family: string
+}
+
 export interface ProgrammerCandidate {
   id: string
   kind: 'ch341' | 'ch347' | 'ch347f' | 'serprog'
@@ -81,6 +89,9 @@ export const useProgStore = defineStore('prog', () => {
   const vccFollowChip = ref(false)
   // 芯片信息必须声明在 vccChipMv 之前，否则 computed 初始化时会触发 TDZ 错误
   const chipDetails = ref<DetectedChipInfo | null>(null)
+  // Kept from identification so a later read or write does not have to repeat
+  // it, and so the shape and the part it belongs to cannot drift apart.
+  const swdTarget = ref<SwdTarget | null>(null)
   const VCC_LEVELS = [1200, 1800, 2500, 3300]
   const vccChipMv = computed<number | null>(() => {
     const vcc = chipDetails.value?.vcc
@@ -254,13 +265,13 @@ export const useProgStore = defineStore('prog', () => {
 
   // 计算属性
   const isConnected = computed(() => status.value === 'success')
-  // 硬件检测只对带 JEDEC ID 的 SPI 芯片有意义；未选类型时也允许检测
-  // （连接后直接点“检测”是最常用的路径，与 IMSProg 一致）
+  // 硬件检测对带 JEDEC ID 的 SPI 芯片有意义，调试端口则读取自己的识别寄存器；
+  // 未选类型时也允许检测（连接后直接点"检测"是最常用的路径，与 IMSProg 一致）
   const canDetect = computed(
     () =>
       isConnected.value &&
       (selectedType.value === '' ||
-        ['SPI_EC', 'SPI_DATA_45', 'SPI_NAND', 'SPI_NOR', 'SPI_EEPROM', 'SPI_F-RAM'].includes(
+        ['SPI_EC', 'SPI_DATA_45', 'SPI_NAND', 'SPI_NOR', 'SPI_EEPROM', 'SPI_F-RAM', 'SWD'].includes(
           selectedType.value,
         )),
   )
@@ -666,6 +677,7 @@ export const useProgStore = defineStore('prog', () => {
     detectStatus,
     chipInfo,
     chipDetails,
+    swdTarget,
     isRunning,
     currentOp,
     progress,

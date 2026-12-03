@@ -282,6 +282,31 @@ const zh: MessageRecord = {
   'status.connected': '已连接',
   'status.disconnected': '未连接',
   'status.noFile': '未加载文件',
+
+  // Debug port (SWD)
+  'swd.title': '调试端口（SWD）',
+  'swd.close': '关闭',
+  'swd.detect': '识别芯片',
+  'swd.detecting': '正在识别…',
+  'swd.working': '处理中…',
+  'swd.detectFailed': '识别失败',
+  'swd.deviceId': '器件 ID',
+  'swd.port': '调试端口',
+  'swd.model': '型号',
+  'swd.address': '地址（十六进制）',
+  'swd.length': '长度（字节）',
+  'swd.read': '读取',
+  'swd.reading': '正在读取…',
+  'swd.readDone': '读取完成',
+  'swd.readFailed': '读取失败',
+  'swd.badRange': '地址或长度无效',
+  'swd.bytes': '字节',
+  'swd.erase': '擦除',
+  'swd.write': '写入',
+  'swd.verify': '校验',
+  'swd.eraseConfirm': '确认擦除 {addr} 起 {len} 字节？此操作不可撤销。',
+  'swd.eraseFailed': '擦除失败',
+  'swd.flashHint': '擦除与校验用上方的地址和长度；写入与校验会读取你选择的文件。',
 }
 
 const en: MessageRecord = {
@@ -562,6 +587,32 @@ const en: MessageRecord = {
   'status.connected': 'Connected',
   'status.disconnected': 'Disconnected',
   'status.noFile': 'No file loaded',
+
+  // Debug port (SWD)
+  'swd.title': 'Debug port (SWD)',
+  'swd.close': 'Close',
+  'swd.detect': 'Identify part',
+  'swd.detecting': 'Identifying…',
+  'swd.working': 'Working…',
+  'swd.detectFailed': 'Identification failed',
+  'swd.deviceId': 'Device id',
+  'swd.port': 'Debug port',
+  'swd.model': 'Part',
+  'swd.address': 'Address (hex)',
+  'swd.length': 'Length (bytes)',
+  'swd.read': 'Read',
+  'swd.reading': 'Reading…',
+  'swd.readDone': 'Read finished',
+  'swd.readFailed': 'Read failed',
+  'swd.badRange': 'Address or length is not valid',
+  'swd.bytes': 'bytes',
+  'swd.erase': 'Erase',
+  'swd.write': 'Write',
+  'swd.verify': 'Verify',
+  'swd.eraseConfirm': 'Erase {len} bytes from {addr}? This cannot be undone.',
+  'swd.eraseFailed': 'Erase failed',
+  'swd.flashHint':
+    'Erase and verify use the address and length above; write and verify read the file you choose.',
 }
 
 export const messages: Record<Locale, MessageRecord> = { zh, en }

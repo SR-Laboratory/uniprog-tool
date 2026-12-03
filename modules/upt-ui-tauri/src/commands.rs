@@ -13,9 +13,11 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 use upt_chipdb as chiplib;
 use upt_devices::ch34x::{Ch34xDevice, Ch34xSettings, ChipKind};
+use upt_devices::serial_flash::SerialFlash;
 use upt_devices::serprog;
 use upt_hal::hal_router::{HalRouter, SidecarSelection};
 use upt_hal::sidecar_nor::SidecarNor;
+use upt_hal::SwdPortShape;
 use upt_plugin::{self as plugin, BuiltinModule, PluginManager};
 use upt_proto::firmware;
 
@@ -189,7 +191,31 @@ async fn scan_programmers(
 async fn detect_chip(
     state: State<'_, Mutex<AppState>>,
     router_state: State<'_, Mutex<HalRouter>>,
+    protocol: Option<String>,
 ) -> Result<ChipDetectResult, String> {
+    // A part reached over its debug port is detected the way it is identified
+    // rather than by a serial command, so it takes a different route entirely.
+    if protocol.as_deref() == Some("SWD") {
+        let identified = {
+            let mut router = router_state.lock().map_err(|e| e.to_string())?;
+            swd_identify(state.inner(), &mut router)?
+        };
+        let info = if identified.matched {
+            let s = state.lock().map_err(|e| e.to_string())?;
+            let lib = get_lib(&s)?;
+            identified.models.first().and_then(|choice| {
+                lib.find_by_model("SWD", &choice.vendor, &choice.model)
+                    .map(|found| chip_info_to_detect(&found))
+            })
+        } else {
+            None
+        };
+        return Ok(ChipDetectResult {
+            text: identified.text,
+            info,
+        });
+    }
+
     let mut s = state.lock().map_err(|e| e.to_string())?;
     log_info("detect_chip: 开始识别芯片");
 
@@ -1089,6 +1115,546 @@ fn sidecar_verify(
     )
 }
 
+/// One part number that shares an identified device id.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SwdModelChoice {
+    vendor: String,
+    model: String,
+    size: u64,
+    page: u32,
+}
+
+/// Outcome of asking a debug port who it is.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SwdIdentifyResult {
+    /// Identification word read from the part, zero when nothing answered.
+    device_id: u32,
+    /// The port shape that produced an answer, for the caller to reuse.
+    address_space: String,
+    ap_number: u32,
+    wake: String,
+    /// Which family the identification word belongs to, empty when unknown.
+    family: String,
+    /// True when the identification matched something in the chip library.
+    matched: bool,
+    /// Every part sharing that device id, so the caller can offer the choice.
+    models: Vec<SwdModelChoice>,
+    text: String,
+}
+
+/// Identification registers worth trying, with how to read the id out of each.
+///
+/// A device id names a density class rather than one part, and different
+/// vendors put the word in different places. The mask drops the fields that
+/// carry a silicon revision.
+const SWD_ID_SOURCES: &[(u32, u32, &str)] = &[
+    // ST debug MCU block.
+    (0xE004_2000, 0x0000_0FFF, "STM32"),
+    // Raspberry Pi system information block.
+    (0x4000_0000, 0x0FFF_FFFF, "RP2"),
+    // Texas Instruments factory constants.
+    (0x41C4_0004, 0xFFFF_FFFF, "MSPM0"),
+];
+
+/// Ask the part on the selected debug adapter who it is.
+///
+/// Several port shapes are tried in turn because the shape is a property of the
+/// part, and a wrong one simply produces no answer. Whichever answers is
+/// remembered in the result so later calls can reuse it.
+///
+/// Ask the part on the selected debug adapter who it is.
+///
+/// Kept as a plain function rather than a command so the ordinary chip
+/// detection can reuse it: from a user's point of view a part reached over its
+/// debug port is detected the same way as any other chip.
+fn swd_identify(
+    state: &Mutex<AppState>,
+    router: &mut HalRouter,
+) -> Result<SwdIdentifyResult, String> {
+    log_info("swd_identify: 开始识别");
+
+    let selection = match ensure_debug_selection(state, router) {
+        Ok(selection) => selection,
+        Err(message) => {
+            return Ok(SwdIdentifyResult {
+                device_id: 0,
+                address_space: String::new(),
+                ap_number: 0,
+                wake: String::new(),
+                family: String::new(),
+                matched: false,
+                models: Vec::new(),
+                text: message,
+            })
+        }
+    };
+    router.swd_enter(&selection.adapter, &selection.device_id, 1)?;
+
+    // The shape that answers the debug port is not necessarily the one that
+    // reaches the access port behind it: a part can answer on the wrong layout
+    // and then return nonsense for every memory read. Each candidate is
+    // therefore accepted only once an identification register actually matches
+    // something in the library.
+    //
+    // The order puts the layout the parts in the library use first, so the
+    // common case succeeds without trying the others.
+    let candidates = [
+        SwdPortShape::adiv6_port(0x2000),
+        SwdPortShape::adiv5(),
+        SwdPortShape::adiv6(),
+    ];
+
+    let mut fallback: Option<(SwdPortShape, u32)> = None;
+    for shape in candidates {
+        let port_id = match router.swd_identify(&selection.adapter, &selection.device_id, &shape) {
+            Ok(id) if id != 0xFFFF_FFFF => id,
+            Ok(_) => continue,
+            Err(error) => {
+                log_info(&format!(
+                    "swd_identify: 形态 {:?} 无响应: {error}",
+                    shape.address_space
+                ));
+                continue;
+            }
+        };
+        if fallback.is_none() {
+            fallback = Some((shape, port_id));
+        }
+
+        if let Err(error) = router.swd_power_up(&selection.adapter, &selection.device_id) {
+            log_info(&format!("swd_identify: 上电失败: {error}"));
+        }
+
+        if let Some((family, candidate, models)) = read_id_sources(state, router, &selection) {
+            let text = format!(
+                "识别成功：ID 0x{candidate:X}，{} 个候选型号（{} / AP 0x{:X}）",
+                models.len(),
+                shape.address_space,
+                shape.ap_number
+            );
+            log_info(&format!("swd_identify: {family} {text}"));
+            return Ok(SwdIdentifyResult {
+                device_id: candidate,
+                address_space: shape.address_space.to_string(),
+                ap_number: shape.ap_number,
+                wake: shape.wake.to_string(),
+                family,
+                matched: true,
+                models,
+                text,
+            });
+        }
+    }
+
+    let Some((shape, port_id)) = fallback else {
+        return Ok(SwdIdentifyResult {
+            device_id: 0,
+            address_space: String::new(),
+            ap_number: 0,
+            wake: String::new(),
+            family: String::new(),
+            matched: false,
+            models: Vec::new(),
+            text: "调试端口没有响应：检查目标供电和 SWD 接线".to_string(),
+        });
+    };
+
+    let text = format!("端口已连通（0x{port_id:08X}），但未从芯片库匹配到型号");
+    log_info(&format!("swd_identify: {text}"));
+    Ok(SwdIdentifyResult {
+        device_id: port_id,
+        address_space: shape.address_space.to_string(),
+        ap_number: shape.ap_number,
+        wake: shape.wake.to_string(),
+        family: String::new(),
+        matched: false,
+        models: Vec::new(),
+        text,
+    })
+}
+
+/// Read the identification registers and return the first the library knows.
+///
+/// Reading a register the part does not have simply fails, and a value that
+/// matches nothing is passed over, so a wrong layout produces no answer rather
+/// than a plausible one.
+fn read_id_sources(
+    state: &Mutex<AppState>,
+    router: &mut HalRouter,
+    selection: &SidecarSelection,
+) -> Option<(String, u32, Vec<SwdModelChoice>)> {
+    let s = state.lock().ok()?;
+    let lib = get_lib(&s).ok()?;
+
+    for (address, mask, hint) in SWD_ID_SOURCES {
+        let Ok(word) = router.swd_read_word(&selection.adapter, &selection.device_id, *address)
+        else {
+            continue;
+        };
+        let candidate = word & mask;
+        let id_str = format!("{candidate:X}");
+        let parts: Vec<_> = lib
+            .find_all_by_id(&id_str)
+            .into_iter()
+            .filter(|chip| chip.protocol == "SWD")
+            .collect();
+        if parts.is_empty() {
+            continue;
+        }
+
+        let models = parts
+            .iter()
+            .map(|chip| SwdModelChoice {
+                vendor: chip.vendor.clone(),
+                model: chip.model.clone(),
+                size: chip.size,
+                page: chip.page,
+            })
+            .collect();
+        return Some(((*hint).to_string(), candidate, models));
+    }
+
+    None
+}
+
+/// Read a run of flash over the debug port.
+///
+/// The bytes come back as a raw response rather than in JSON: a whole part is
+/// several megabytes and would otherwise be serialised as a list of numbers.
+/// Progress is reported the same way the serial path reports it.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn swd_read_chip(
+    state: State<'_, Mutex<AppState>>,
+    router_state: State<'_, Mutex<HalRouter>>,
+    ui: State<'_, Arc<dyn UiHost>>,
+    address: u32,
+    length: usize,
+    address_space: String,
+    ap_number: u32,
+    wake: String,
+    clear_errors: bool,
+) -> Result<tauri::ipc::Response, String> {
+    let shape = flash_shape(&address_space, ap_number, &wake, clear_errors)?;
+    let mut router = router_state.lock().map_err(|e| e.to_string())?;
+    let selection = ensure_debug_selection(&state, &mut router)?;
+    router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
+    router.swd_power_up(&selection.adapter, &selection.device_id)?;
+
+    // Reads are whole words, so the run is taken up to a word boundary and
+    // trimmed to what was asked for afterwards.
+    let words = length.div_ceil(4);
+    let total = words * 4;
+    const CHUNK: usize = 64 * 1024;
+
+    let mut data = Vec::with_capacity(total);
+    let mut done = 0usize;
+    while done < total {
+        let take = CHUNK.min(total - done);
+        let bytes = router
+            .swd_read_words(
+                &selection.adapter,
+                &selection.device_id,
+                address.wrapping_add(done as u32),
+                take / 4,
+            )
+            .map_err(|error| format!("读取失败: {error}"))?;
+        data.extend_from_slice(&bytes);
+        done += take;
+        ui.emit(UiEvent::progress("read", done as u64, total as u64));
+    }
+
+    data.truncate(length);
+    log_info(&format!(
+        "swd_read_chip: 0x{address:08X} 读回 {} 字节",
+        data.len()
+    ));
+    Ok(tauri::ipc::Response::new(data))
+}
+
+/// Read a block of target memory over the debug port.
+///
+/// The address space and port number must match what identification settled on;
+/// they are sent per call so no stale setting can survive a part swap.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn swd_read_memory(
+    state: State<'_, Mutex<AppState>>,
+    router_state: State<'_, Mutex<HalRouter>>,
+    _ui: State<'_, Arc<dyn UiHost>>,
+    address: u32,
+    length: usize,
+    address_space: String,
+    ap_number: u32,
+    wake: String,
+    clear_errors: bool,
+) -> Result<Vec<u8>, String> {
+    let selection = {
+        let s = state.lock().map_err(|e| e.to_string())?;
+        match (s.sidecar_adapter.clone(), s.sidecar_device.clone()) {
+            (Some(adapter), Some(device_id)) => SidecarSelection { adapter, device_id },
+            _ => return Err("未选择调试适配器".to_string()),
+        }
+    };
+
+    let shape = SwdPortShape::custom_from(&address_space, ap_number, &wake, clear_errors)?;
+    let mut router = router_state.lock().map_err(|e| e.to_string())?;
+    // Re-identifying with the requested shape pins the adapter to it, so a
+    // shape left over from an earlier part cannot be used here.
+    router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
+    router.swd_read_memory(&selection.adapter, &selection.device_id, address, length)
+}
+
+/// Ask the part on the selected debug adapter who it is.
+#[tauri::command]
+async fn swd_detect_chip(
+    state: State<'_, Mutex<AppState>>,
+    router_state: State<'_, Mutex<HalRouter>>,
+) -> Result<SwdIdentifyResult, String> {
+    let mut router = router_state.lock().map_err(|e| e.to_string())?;
+    swd_identify(state.inner(), &mut router)
+}
+
+/// Read the port shape a flash command was given.
+fn flash_shape(
+    address_space: &str,
+    ap_number: u32,
+    wake: &str,
+    clear_errors: bool,
+) -> Result<SwdPortShape, String> {
+    SwdPortShape::custom_from(address_space, ap_number, wake, clear_errors)
+}
+
+/// Read the adapter selection a flash command was given.
+///
+/// The debug adapter is picked automatically when the caller has not chosen one.
+/// It is only ever selectable from the plugin manager otherwise, which is not
+/// where anyone looks for "the thing my programmer is plugged into".
+fn ensure_debug_selection(
+    state: &Mutex<AppState>,
+    router: &mut HalRouter,
+) -> Result<SidecarSelection, String> {
+    {
+        let s = state.lock().map_err(|e| e.to_string())?;
+        if let (Some(adapter), Some(device)) = (s.sidecar_adapter.clone(), s.sidecar_device.clone())
+        {
+            return Ok(SidecarSelection {
+                adapter,
+                device_id: device,
+            });
+        }
+    }
+
+    // Nothing selected: take the first device that reports itself as one the
+    // debug transport can drive.
+    let found = router
+        .adapters
+        .iter()
+        .flat_map(|adapter| {
+            adapter
+                .devices
+                .iter()
+                .map(move |device| (adapter.name.clone(), device.clone()))
+        })
+        .find(|(_, device)| device.supports_swd());
+
+    let Some((adapter, device)) = found else {
+        return Err("未找到调试适配器：请确认 CH347F 已连接，且适配器插件已加载".to_string());
+    };
+
+    router.open(&adapter, &device.id)?;
+    {
+        let mut s = state.lock().map_err(|e| e.to_string())?;
+        s.sidecar_adapter = Some(adapter.clone());
+        s.sidecar_device = Some(device.id.clone());
+    }
+    log_info(&format!(
+        "ensure_debug_selection: 自动选择 {adapter} / {}",
+        device.id
+    ));
+    Ok(SidecarSelection {
+        adapter,
+        device_id: device.id,
+    })
+}
+
+/// Whether a part's flash is reached through an internal controller.
+///
+/// The two kinds have nothing in common beyond the entry point: an internal
+/// flash is programmed through a controller the part provides, while an external
+/// one is driven with serial flash commands through a bridge.
+fn has_internal_flash(family: &str) -> bool {
+    family.starts_with("STM32")
+}
+
+/// Erase the sectors covering a run of flash.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn swd_flash_erase(
+    state: State<'_, Mutex<AppState>>,
+    router_state: State<'_, Mutex<HalRouter>>,
+    ui: State<'_, Arc<dyn UiHost>>,
+    address: u32,
+    length: usize,
+    family: String,
+    page_size: usize,
+    address_space: String,
+    ap_number: u32,
+    wake: String,
+    clear_errors: bool,
+) -> Result<String, String> {
+    let shape = flash_shape(&address_space, ap_number, &wake, clear_errors)?;
+    let mut router = router_state.lock().map_err(|e| e.to_string())?;
+    let selection = ensure_debug_selection(&state, &mut router)?;
+    router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
+
+    if has_internal_flash(&family) {
+        // Both operations on an internal flash go through the sidecar, so the
+        // erase and the write that follows it share one implementation and can
+        // be checked together.
+        let erased = router
+            .swd_erase_internal(
+                &selection.adapter,
+                &selection.device_id,
+                address,
+                length,
+                page_size,
+            )
+            .map_err(|error| format!("擦除失败: {error}"))?;
+        return Ok(format!("已擦除 {erased} 字节，从 0x{address:08X} 起"));
+    }
+
+    let internal = address.wrapping_sub(RP2350_XIP_BASE);
+    let mut bridge = |tx: &[u8], dummy: usize, rx: usize| {
+        router
+            .swd_spi_transfer(&selection.adapter, &selection.device_id, tx, dummy, rx)
+            .map_err(|error| upt_devices::swd::SwdError::new("spi transfer", error))
+    };
+    let mut flash = SerialFlash::new(&mut bridge);
+    flash
+        .erase_range(internal, length, &mut |done, total| {
+            ui.emit(UiEvent::progress("erase", done as u64, total as u64));
+        })
+        .map_err(|error| format!("擦除失败: {error}"))?;
+    Ok(format!("已擦除 0x{address:08X} 起 {length} 字节"))
+}
+
+/// Program a firmware image into flash.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn swd_flash_write(
+    state: State<'_, Mutex<AppState>>,
+    router_state: State<'_, Mutex<HalRouter>>,
+    ui: State<'_, Arc<dyn UiHost>>,
+    address: u32,
+    path: String,
+    family: String,
+    page_size: usize,
+    address_space: String,
+    ap_number: u32,
+    wake: String,
+    clear_errors: bool,
+) -> Result<String, String> {
+    let (bytes, _format) = firmware::load_firmware_file(&path)?;
+    if bytes.is_empty() {
+        return Err("固件文件是空的".to_string());
+    }
+
+    let shape = flash_shape(&address_space, ap_number, &wake, clear_errors)?;
+    let mut router = router_state.lock().map_err(|e| e.to_string())?;
+    let selection = ensure_debug_selection(&state, &mut router)?;
+    router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
+
+    if has_internal_flash(&family) {
+        // Programming an internal flash means writing one halfword at a time,
+        // which the debugger cannot do: this adapter's access port truncates
+        // every address to a four byte boundary. The part's own core can, so the
+        // write is done by a routine placed in its memory.
+        let written = router
+            .swd_program_internal(
+                &selection.adapter,
+                &selection.device_id,
+                address,
+                &bytes,
+                page_size,
+            )
+            .map_err(|error| format!("写入失败: {error}"))?;
+        return Ok(format!("已写入 {written} 字节到 0x{address:08X}"));
+    }
+
+    {
+        let mut bridge = |tx: &[u8], dummy: usize, rx: usize| {
+            router
+                .swd_spi_transfer(&selection.adapter, &selection.device_id, tx, dummy, rx)
+                .map_err(|error| upt_devices::swd::SwdError::new("spi transfer", error))
+        };
+        let internal = address.wrapping_sub(RP2350_XIP_BASE);
+        let mut flash = SerialFlash::new(&mut bridge);
+        flash
+            .program(internal, &bytes, &mut |done, total| {
+                ui.emit(UiEvent::progress("write", done as u64, total as u64));
+            })
+            .map_err(|error| format!("写入失败: {error}"))?;
+    }
+    Ok(format!("已写入 {} 字节到 0x{address:08X}", bytes.len()))
+}
+
+/// Compare flash against a firmware image without changing anything.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn swd_flash_verify(
+    state: State<'_, Mutex<AppState>>,
+    router_state: State<'_, Mutex<HalRouter>>,
+    _ui: State<'_, Arc<dyn UiHost>>,
+    address: u32,
+    path: String,
+    family: String,
+    page_size: usize,
+    address_space: String,
+    ap_number: u32,
+    wake: String,
+    clear_errors: bool,
+) -> Result<String, String> {
+    let (bytes, _format) = firmware::load_firmware_file(&path)?;
+
+    let shape = flash_shape(&address_space, ap_number, &wake, clear_errors)?;
+    // Both kinds are read back the same way, so neither of these matters here.
+    let _ = (family, page_size);
+
+    let mut router = router_state.lock().map_err(|e| e.to_string())?;
+    let selection = ensure_debug_selection(&state, &mut router)?;
+    router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
+
+    // Both kinds are read back the same way: their flash appears in the address
+    // space once programming is done, so the comparison does not care how it got
+    // there. The bulk read is used rather than the per-word one, which costs
+    // seven exchanges a word and would take hours on a whole part.
+    let words = bytes.len().div_ceil(4);
+    let mut read_back = router
+        .swd_read_words(&selection.adapter, &selection.device_id, address, words)
+        .map_err(|error| format!("校验读取失败: {error}"))?;
+    read_back.truncate(bytes.len());
+
+    if read_back.len() != bytes.len() {
+        return Err(format!(
+            "校验失败: 读到 {} 字节，期望 {}",
+            read_back.len(),
+            bytes.len()
+        ));
+    }
+    match read_back.iter().zip(&bytes).position(|(a, b)| a != b) {
+        None => Ok(format!("校验通过: {} 字节完全一致", bytes.len())),
+        Some(at) => Err(format!(
+            "校验失败: 偏移 0x{at:X} 读到 {:02X}，期望 {:02X}",
+            read_back[at], bytes[at]
+        )),
+    }
+}
+/// Where the external flash of the RP2350 appears in the address space.
+const RP2350_XIP_BASE: u32 = 0x1000_0000;
+
 /// Attach every UI command to a Tauri builder. Keeping this function next
 /// to the command definitions avoids exposing the command wrapper macros.
 pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
@@ -1148,6 +1714,12 @@ pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         sidecar_read,
         sidecar_write,
         sidecar_verify,
+        swd_detect_chip,
+        swd_read_chip,
+        swd_read_memory,
+        swd_flash_erase,
+        swd_flash_write,
+        swd_flash_verify,
     ])
 }
 
