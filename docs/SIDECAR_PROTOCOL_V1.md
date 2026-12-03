@@ -74,7 +74,7 @@ Params:
   "plugin_api": 1,
   "capabilities": {
     "spi": {
-      "pins": { "cs": "CS1", "sck": "SCK", "mosi": "MOSI", "miso": "MISO" },
+      "pins": ["CS1", "SCK", "MOSI", "MISO"],
       "max_frame": 4092,
       "max_freq_khz": 60000
     },
@@ -89,7 +89,9 @@ Params:
 
 - `capabilities` uses JSON `snake_case` and matches the host
   `CapabilitySet` structures exactly. Absent optional capabilities are
-  omitted.
+  omitted. `spi.pins` is a four-element array in the order chip select,
+  clock, master-out and master-in — the host stores it as a tuple, so an
+  object with named keys will not deserialize.
 - `plugin_api` is the host plugin API version.
 
 Result:
@@ -97,6 +99,10 @@ Result:
 ```json
 { "protocol_version": 1 }
 ```
+
+`protocol_version` is required: a client checks it before sending anything
+else. Extra fields (`name`, `version`, `plugin_api`, `capabilities`) may be
+returned and are ignored by the client.
 
 The host verifies `protocol_version == 1`; any other value fails the
 handshake. A sidecar may include additional result fields (name, version,
@@ -185,12 +191,32 @@ Result: `{}`
 A sidecar that did not declare `gpio` in its handshake capabilities must
 return `CAPABILITY_NOT_EXPOSED`.
 
+#### Adapter-specific operations
+
+Beyond the two operations above, a sidecar may expose operations of its own.
+The CH34X adapter's debug-port set is the current example: `swd_enter`,
+`swd_identify`, `swd_power_up`, `swd_read_word`, `swd_write_word`,
+`swd_read_memory`, `swd_read_words`, `swd_spi_transfer`, `swd_erase_internal`
+and `swd_program_internal`.
+
+They are reachable only on a session whose `device_id` selected a debug
+adapter, and they remain gated by what the adapter reported: an adapter that
+cannot host a debug connection answers `CAPABILITY_NOT_EXPOSED` for all of
+them. Their parameters are defined by the adapter and documented beside the
+implementation in
+`modules/upt-devices-runtime/crate/src/bin/upt_ch34x_sidecar.rs`.
+
+This document fixes the framing, the session lifecycle and the two operations
+every programmer adapter must implement. Anything past that belongs to the
+adapter.
+
 ---
 
 ## 4. Error codes
 
 |   Code | Name                     | Meaning                                        |
 | -----: | ------------------------ | ---------------------------------------------- |
+| -32000 | `SERVER_ERROR`           | The sidecar failed to carry the request out.   |
 | -32001 | `CAPABILITY_NOT_EXPOSED` | The op/capability was not declared or exposed. |
 | -32002 | `BUSY`                   | Adapter/session busy or not open for execute.  |
 | -32601 | `METHOD_NOT_FOUND`       | JSON-RPC: unknown method.                      |
@@ -198,6 +224,7 @@ return `CAPABILITY_NOT_EXPOSED`.
 
 Host client mapping:
 
+- `-32000` -> `sidecar error -32000: <message>`
 - `-32001` -> `CAPABILITY_NOT_EXPOSED: <message>`
 - `-32002` -> `BUSY: <message>`
 - Framing and JSON protocol violations produce readable error strings.

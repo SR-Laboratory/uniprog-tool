@@ -23,12 +23,13 @@ dist/<profile>/
   manifest.json              构建元数据与 SHA-256 校验值
 ```
 
-有两个 profile：
+有三个 profile：
 
-| Profile                | 后端                  | 使用对象        |
-| ---------------------- | --------------------- | --------------- |
-| `desktop-tauri-libusb` | libusb（WinUSB 驱动） | GitHub 公开发布 |
-| `desktop-tauri-dll`    | 厂商 CH34X.DLL        | 本地/私密构建   |
+| Profile                 | UI    | 后端                  | 使用对象        |
+| ----------------------- | ----- | --------------------- | --------------- |
+| `desktop-tauri-libusb`  | Tauri | libusb（WinUSB 驱动） | GitHub 公开发布 |
+| `desktop-tauri-dll`     | Tauri | 厂商 CH34X.DLL        | 本地/私密构建   |
+| `desktop-slint-libusb`  | Slint | libusb（WinUSB 驱动） | 实验性，仅便携包 |
 
 DLL profile 需要闭源文件 `CH34X.DLL`。该文件永远不会提交进仓库，也永远
 不会上传到 GitHub Releases。
@@ -108,12 +109,11 @@ makensis /VERSION
 打开 PowerShell，执行：
 
 ```powershell
-cd D:\WorkDIR
 git clone https://github.com/SR-Laboratory/uniprog-tool.git
-cd D:\WorkDIR\uniprog-tool
+cd uniprog-tool
 ```
 
-之后所有命令都假设当前目录是 `D:\WorkDIR\uniprog-tool`。
+这会在你执行克隆的目录下创建 `uniprog-tool`。之后所有命令都假设当前目录是它。
 
 如果要显式使用 `main` 分支：
 

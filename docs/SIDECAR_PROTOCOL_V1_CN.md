@@ -72,7 +72,7 @@ Params：
   "plugin_api": 1,
   "capabilities": {
     "spi": {
-      "pins": { "cs": "CS1", "sck": "SCK", "mosi": "MOSI", "miso": "MISO" },
+      "pins": ["CS1", "SCK", "MOSI", "MISO"],
       "max_frame": 4092,
       "max_freq_khz": 60000
     },
@@ -86,7 +86,8 @@ Params：
 ```
 
 - `capabilities` 使用 JSON `snake_case`，与主机 `CapabilitySet` 结构完全
-  一致。不存在的可选能力直接省略。
+  一致。不存在的可选能力直接省略。`spi.pins` 是四元素数组，顺序为片选、
+  时钟、主出、主入 —— 主机把它存成元组，写成带键名的对象会反序列化失败。
 - `plugin_api` 是主机的插件 API 版本。
 
 Result：
@@ -180,12 +181,28 @@ Result：`{}`
 如果 sidecar 在握手能力中没有声明 `gpio`，必须返回
 `CAPABILITY_NOT_EXPOSED`。
 
+#### 适配器自定义操作
+
+除上面两个操作外，sidecar 可以暴露自己的操作。当前唯一的例子是 CH34X
+适配器的调试端口那一组：`swd_enter`、`swd_identify`、`swd_power_up`、
+`swd_read_word`、`swd_write_word`、`swd_read_memory`、`swd_read_words`、
+`swd_spi_transfer`、`swd_erase_internal`、`swd_program_internal`。
+
+它们只有在 `device_id` 选中了调试适配器的会话上才可达，并且仍然受适配器
+自身上报的能力约束：不能承载调试连接的适配器对它们一律返回
+`CAPABILITY_NOT_EXPOSED`。参数由适配器定义，与实现放在一起记录 —— 见
+`modules/upt-devices-runtime/crate/src/bin/upt_ch34x_sidecar.rs`。
+
+本文只固定分帧、会话生命周期，以及每个编程器适配器都必须实现的那两个
+操作。再往上的操作集属于适配器自己。
+
 ---
 
 ## 4. 错误码
 
 |   代码 | 名称                     | 含义                                        |
 | -----: | ------------------------ | ------------------------------------------- |
+| -32000 | `SERVER_ERROR`           | sidecar 执行请求失败。                      |
 | -32001 | `CAPABILITY_NOT_EXPOSED` | 操作/能力未被声明或暴露。                   |
 | -32002 | `BUSY`                   | 适配器/会话忙，或尚未 open 就执行 execute。 |
 | -32601 | `METHOD_NOT_FOUND`       | JSON-RPC：未知方法。                        |
@@ -193,6 +210,7 @@ Result：`{}`
 
 主机客户端映射：
 
+- `-32000` -> `sidecar error -32000: <message>`
 - `-32001` -> `CAPABILITY_NOT_EXPOSED: <message>`
 - `-32002` -> `BUSY: <message>`
 - 分帧和 JSON 协议错误会产生可读的错误字符串。
