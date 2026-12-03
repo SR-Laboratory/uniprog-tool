@@ -1,0 +1,607 @@
+//! Programming a part's internal flash through its debug port.
+//!
+//! Unlike the external flash of a part that exposes an SPI bridge, an internal
+//! flash is behind a controller that the part itself provides: unlock it, tell
+//! it what to erase or program, start the operation, then wait for it to finish.
+//! The sequence has to run while the part is halted, which is what the debug
+//! port is for.
+//!
+//! The register layout differs between families, so the addresses are described
+//! by a value rather than written into the sequences. Only layouts that have
+//! been checked against a reference are listed; adding one is a matter of
+//! describing where its registers live.
+
+use crate::swd::SwdError;
+
+/// Word access to a halted part's memory.
+/// Core register numbers used to set up a call into the part.
+const CORE_R0: u16 = 0;
+const CORE_R1: u16 = 1;
+const CORE_PC: u16 = 15;
+
+pub trait WordPort {
+    fn read(&mut self, address: u32) -> Result<u32, SwdError>;
+    fn write(&mut self, address: u32, value: u32) -> Result<(), SwdError>;
+
+    /// Write one halfword.
+    ///
+    /// Programming these parts works in halfwords, and a part that only accepts
+    /// halfword writes rejects anything wider. A transport that can size its
+    /// accesses should override this; the fallback is correct only where a
+    /// wider write happens to be accepted.
+    fn write_halfword(&mut self, address: u32, value: u16) -> Result<(), SwdError> {
+        self.write(address, u32::from(value))
+    }
+
+    // -- core control ------------------------------------------------------
+    //
+    // Needed only by the path that lets the part program itself. A transport
+    // that cannot do this leaves the default, and the caller reports that the
+    // part's own core cannot be used.
+
+    fn halt_core(&mut self) -> Result<(), SwdError> {
+        Err(SwdError::new(
+            "halt",
+            "this transport cannot stop the core".to_string(),
+        ))
+    }
+
+    fn resume_core(&mut self) -> Result<(), SwdError> {
+        Err(SwdError::new(
+            "resume",
+            "this transport cannot start the core".to_string(),
+        ))
+    }
+
+    fn reset_core(&mut self) -> Result<(), SwdError> {
+        Err(SwdError::new(
+            "reset",
+            "this transport cannot reset the part".to_string(),
+        ))
+    }
+
+    fn core_halted(&mut self) -> Result<bool, SwdError> {
+        Err(SwdError::new(
+            "state",
+            "this transport cannot read the core".to_string(),
+        ))
+    }
+
+    fn read_core_register(&mut self, _register: u16) -> Result<u32, SwdError> {
+        Err(SwdError::new(
+            "register",
+            "this transport cannot read a register".to_string(),
+        ))
+    }
+
+    fn write_core_register(&mut self, _register: u16, _value: u32) -> Result<(), SwdError> {
+        Err(SwdError::new(
+            "register",
+            "this transport cannot write a register".to_string(),
+        ))
+    }
+}
+
+/// Where a family keeps its flash controller.
+#[derive(Debug, Clone, Copy)]
+pub struct FlashRegisters {
+    /// Key register, where the two unlock values are written in order.
+    pub key: u32,
+    /// Status register, holding the busy flag and the error flags.
+    pub status: u32,
+    /// Control register, holding the operation selects and the start bit.
+    pub control: u32,
+    /// Address register, where the page address is placed for an erase.
+    pub address: u32,
+    /// Offset from the control register to the second one, where a family has
+    /// the operation select and the start bit in separate registers.
+    pub second_control: Option<u32>,
+    /// Whether the page number goes into the control register.
+    ///
+    /// The two arrangements are not interchangeable. On the older layout the
+    /// page is identified by writing its address to the address register, and
+    /// the bits above the operation selects are not page number at all — one of
+    /// them is the start bit, so encoding a page there starts an erase of
+    /// whatever the address register happens to hold.
+    pub page_in_control: bool,
+}
+
+impl FlashRegisters {
+    /// The layout used by the F1 family, checked against the reference manual.
+    pub const fn f1() -> Self {
+        Self {
+            key: 0x4002_2004,
+            status: 0x4002_200C,
+            control: 0x4002_2010,
+            address: 0x4002_2014,
+            second_control: None,
+            // The page is given by its address, not by a number in the control
+            // register.
+            page_in_control: false,
+        }
+    }
+}
+
+const KEY1: u32 = 0x4567_0123;
+const KEY2: u32 = 0xCDEF_89AB;
+
+/// Lock bit in the control register; set means the controller is locked.
+const CONTROL_LOCK: u32 = 1 << 7;
+/// Start bit, which begins an erase.
+const CONTROL_START: u32 = 1 << 6;
+/// Page erase select.
+const CONTROL_PAGE_ERASE: u32 = 1 << 1;
+/// Program select.
+const CONTROL_PROGRAM: u32 = 1 << 0;
+/// Page number occupies the bits above the operation selects.
+const CONTROL_PAGE_SHIFT: u32 = 3;
+
+/// Errors that mean the last operation did not take.
+const STATUS_ERRORS: u32 = (1 << 2) | (1 << 4);
+
+/// Busy flag in the status register.
+#[allow(dead_code)] // used by the tests that script the status register
+const STATUS_BUSY: u32 = 1 << 0;
+
+/// Set when an operation has completed.
+const STATUS_END_OF_OPERATION: u32 = 1 << 5;
+
+/// Flags cleared by writing one back.
+///
+/// The end-of-operation flag is latched too, and leaving it set makes the next
+/// operation look as though it failed.
+const STATUS_CLEAR: u32 = (1 << 5) | (1 << 2) | (1 << 4);
+
+/// Number of times to poll the status register before giving up.
+const POLL_LIMIT: usize = 100_000;
+
+/// Programming an internal flash.
+pub struct InternalFlash<'a> {
+    port: &'a mut dyn WordPort,
+    registers: FlashRegisters,
+    page_size: usize,
+}
+
+impl<'a> InternalFlash<'a> {
+    pub fn new(port: &'a mut dyn WordPort, registers: FlashRegisters, page_size: usize) -> Self {
+        Self {
+            port,
+            registers,
+            page_size,
+        }
+    }
+
+    fn unlocked(&mut self) -> Result<(), SwdError> {
+        let control = self.port.read(self.registers.control)?;
+        if control & CONTROL_LOCK == 0 {
+            return Ok(());
+        }
+        self.port.write(self.registers.key, KEY1)?;
+        self.port.write(self.registers.key, KEY2)?;
+
+        let control = self.port.read(self.registers.control)?;
+        if control & CONTROL_LOCK != 0 {
+            return Err(SwdError::new(
+                "unlock",
+                format!("still locked after both keys: control 0x{control:08X}"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Wait for the controller to stop working, then report any latched error.
+    /// Clear the latched flags so the next operation starts from a clean state.
+    fn clear_flags(&mut self) -> Result<(), SwdError> {
+        self.port.write(self.registers.status, STATUS_CLEAR)
+    }
+
+    /// Wait until an operation actually completes.
+    ///
+    /// Polling the busy flag alone is not enough: it is not set the instant the
+    /// write lands, so a poll that runs too early sees an idle controller and
+    /// returns while the operation is still pending. The end-of-operation flag is
+    /// only set when the work is done, so that is what is waited for.
+    fn wait_end(&mut self) -> Result<(), SwdError> {
+        for _ in 0..POLL_LIMIT {
+            let status = self.port.read(self.registers.status)?;
+            if status & STATUS_ERRORS != 0 {
+                return Err(SwdError::new(
+                    "flash operation",
+                    format!("status 0x{status:08X} reports an error"),
+                ));
+            }
+            if status & STATUS_END_OF_OPERATION != 0 {
+                return Ok(());
+            }
+        }
+        Err(SwdError::new(
+            "flash operation",
+            "the operation never completed".to_string(),
+        ))
+    }
+
+    /// Reject a page size that cannot describe a page.
+    ///
+    /// The erase arithmetic divides by it, and the value arrives from a caller
+    /// that is free to pass anything. A zero here is a division by zero, which
+    /// panics and takes whichever process hosts this code down with it.
+    fn checked_page_size(&self) -> Result<usize, SwdError> {
+        if self.page_size == 0 {
+            return Err(SwdError::new(
+                "erase",
+                "a page size of zero cannot describe a page".to_string(),
+            ));
+        }
+        Ok(self.page_size)
+    }
+
+    /// Erase the page that a flash-internal address falls in.
+    pub fn erase_page(&mut self, address: u32) -> Result<(), SwdError> {
+        self.checked_page_size()?;
+        self.unlocked()?;
+        self.clear_flags()?;
+        let control = if self.registers.page_in_control {
+            let page = (address as usize / self.page_size) as u32;
+            CONTROL_PAGE_ERASE | (page << CONTROL_PAGE_SHIFT)
+        } else {
+            CONTROL_PAGE_ERASE
+        };
+        self.port.write(self.registers.control, control)?;
+        self.port.write(self.registers.address, address)?;
+        let control = control | CONTROL_START;
+        self.port.write(self.registers.control, control)?;
+        self.wait_end()?;
+        self.port.write(self.registers.control, 0)?;
+        Ok(())
+    }
+
+    /// Program a run of halfwords starting at a flash-internal address.
+    ///
+    /// The controller programs one halfword per write and the address counts on
+    /// by itself, so the run is written in order. Halfwords rather than words:
+    /// these parts work in sixteen bit units.
+    pub fn program(&mut self, address: u32, data: &[u8]) -> Result<(), SwdError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        // A halfword is two bytes, so an odd length cannot be programmed.
+        if !data.chunks_exact(2).remainder().is_empty() {
+            return Err(SwdError::new(
+                "program",
+                format!("{} bytes is not a whole number of halfwords", data.len()),
+            ));
+        }
+
+        self.unlocked()?;
+        self.clear_flags()?;
+        self.port.write(self.registers.control, CONTROL_PROGRAM)?;
+
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let at = address + offset as u32;
+            let value = u32::from(u16::from_le_bytes([data[offset], data[offset + 1]]));
+            self.port.write_halfword(at, value as u16)?;
+            self.wait_end()?;
+            // The end-of-operation flag has to be cleared before the next
+            // halfword is accepted, or every other write is dropped.
+            self.clear_flags()?;
+            offset += 2;
+        }
+
+        self.port.write(self.registers.control, 0)?;
+        Ok(())
+    }
+
+    /// Program a run of bytes by letting the part's own core do the writing.
+    ///
+    /// The debugger cannot make the halfword writes these controllers want,
+    /// because the access port truncates every address to a word boundary. The
+    /// core can, so a two instruction routine is placed in memory the part is
+    /// not using and told to store one halfword at a time.
+    ///
+    /// Arming the controller, waiting for each write and clearing its flags all
+    /// happen here, so the routine stays small enough to check by eye.
+    pub fn program_via_core(
+        &mut self,
+        address: u32,
+        data: &[u8],
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<(), SwdError> {
+        if data.len() < 2 {
+            return Ok(());
+        }
+
+        // The routine sits below the initial stack pointer, which the part
+        // reports in the first word of its flash. The stack grows down from
+        // there, and a routine this short never reaches it.
+        let initial_sp = self.port.read(0x0800_0000)?;
+        let routine_at = initial_sp.wrapping_sub(64) & !3;
+        if !(0x2000_0000..=0x2000_FFFF).contains(&routine_at) {
+            return Err(SwdError::new(
+                "routine",
+                format!("the stack pointer 0x{initial_sp:08X} is not in memory"),
+            ));
+        }
+
+        self.port.write(routine_at, 0xBE00_8001)?;
+
+        self.unlocked()?;
+        self.port.write(self.registers.control, CONTROL_PROGRAM)?;
+
+        let mut offset = 0usize;
+        while offset + 1 < data.len() {
+            let halfword = u16::from_le_bytes([data[offset], data[offset + 1]]);
+            self.clear_flags()?;
+
+            // The core does the one thing the debugger cannot.
+            self.port
+                .write_core_register(CORE_R0, address + offset as u32)?;
+            self.port
+                .write_core_register(CORE_R1, u32::from(halfword))?;
+            self.port.write_core_register(CORE_PC, routine_at)?;
+            self.port.resume_core()?;
+
+            let mut stopped = false;
+            for _ in 0..2000 {
+                if self.port.core_halted()? {
+                    stopped = true;
+                    break;
+                }
+            }
+            if !stopped {
+                return Err(SwdError::new(
+                    "routine",
+                    format!("the core did not stop after halfword {offset}"),
+                ));
+            }
+
+            self.wait_end()?;
+            offset += 2;
+            progress(offset, data.len());
+        }
+
+        self.port.write(self.registers.control, 0)?;
+        Ok(())
+    }
+
+    /// Erase every page covered by a run of bytes, reporting progress.
+    pub fn erase_range(
+        &mut self,
+        address: u32,
+        length: usize,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<(), SwdError> {
+        let page_size = self.checked_page_size()?;
+        let mut offset = 0usize;
+        while offset < length {
+            let current = address + offset as u32;
+            self.erase_page(current)?;
+            offset += page_size - (current as usize % page_size);
+            progress(offset.min(length), length);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A memory that records every access and can report busy or an error on
+    /// the status register.
+    #[derive(Clone, Default)]
+    struct FakePort {
+        writes: Rc<RefCell<Vec<(u32, u32)>>>,
+        reads: Rc<RefCell<Vec<u32>>>,
+        /// How many status reads report busy before clearing.
+        busy_polls: Rc<RefCell<u32>>,
+        /// Whether the status register latches an error.
+        error: Rc<RefCell<bool>>,
+        /// Whether the unlock keys are accepted.
+        lock_clears: Rc<RefCell<bool>>,
+        locked: Rc<RefCell<bool>>,
+    }
+
+    impl FakePort {
+        fn run<T>(&self, script: impl FnOnce(&mut InternalFlash<'_>) -> T) -> (T, Vec<(u32, u32)>) {
+            let writes = Rc::clone(&self.writes);
+            let reads = Rc::clone(&self.reads);
+            let busy = Rc::clone(&self.busy_polls);
+            let error = Rc::clone(&self.error);
+            let lock_clears = Rc::clone(&self.lock_clears);
+            let locked = Rc::clone(&self.locked);
+            let registers = FlashRegisters::f1();
+
+            let mut port = FakeAccess {
+                writes: Rc::clone(&writes),
+                reads,
+                busy_polls: busy,
+                error,
+                lock_clears,
+                locked,
+                registers,
+            };
+            let mut flash = InternalFlash::new(&mut port, registers, 1024);
+            let outcome = script(&mut flash);
+            let logged = self.writes.borrow().clone();
+            (outcome, logged)
+        }
+    }
+
+    struct FakeAccess {
+        writes: Rc<RefCell<Vec<(u32, u32)>>>,
+        reads: Rc<RefCell<Vec<u32>>>,
+        busy_polls: Rc<RefCell<u32>>,
+        error: Rc<RefCell<bool>>,
+        lock_clears: Rc<RefCell<bool>>,
+        locked: Rc<RefCell<bool>>,
+        registers: FlashRegisters,
+    }
+
+    impl WordPort for FakeAccess {
+        fn read(&mut self, address: u32) -> Result<u32, SwdError> {
+            self.reads.borrow_mut().push(address);
+            if address == self.registers.status {
+                let mut left = self.busy_polls.borrow_mut();
+                if *left > 0 {
+                    *left -= 1;
+                    return Ok(STATUS_BUSY);
+                }
+                if *self.error.borrow() {
+                    return Ok(STATUS_BUSY | STATUS_ERRORS);
+                }
+                // An idle controller that has finished reports the end of
+                // operation, which is what the wait polls for.
+                return Ok(STATUS_END_OF_OPERATION);
+            }
+            if address == self.registers.control {
+                let locked = self.locked.borrow();
+                return Ok(if *locked { CONTROL_LOCK } else { 0 });
+            }
+            Ok(0)
+        }
+
+        fn write(&mut self, address: u32, value: u32) -> Result<(), SwdError> {
+            self.writes.borrow_mut().push((address, value));
+            if address == self.registers.key && *self.lock_clears.borrow() {
+                // The second key is what actually unlocks.
+                if value == KEY2 {
+                    *self.locked.borrow_mut() = false;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn unlocking_writes_both_keys_in_order_and_refuses_to_repeat() {
+        let port = FakePort::default();
+        *port.locked.borrow_mut() = true;
+        *port.lock_clears.borrow_mut() = true;
+        let (outcome, writes) = port.run(|flash| flash.erase_page(0));
+        assert!(outcome.is_ok());
+
+        let keys: Vec<u32> = writes
+            .iter()
+            .filter(|(at, _)| *at == FlashRegisters::f1().key)
+            .map(|(_, value)| *value)
+            .collect();
+        assert_eq!(keys, vec![KEY1, KEY2]);
+    }
+
+    #[test]
+    fn a_controller_that_stays_locked_is_reported_rather_than_used() {
+        let port = FakePort::default();
+        *port.locked.borrow_mut() = true;
+        *port.lock_clears.borrow_mut() = false;
+        let (outcome, _) = port.run(|flash| flash.erase_page(0));
+        assert!(outcome.is_err());
+    }
+
+    #[test]
+    fn an_erase_selects_the_page_then_starts_it() {
+        let port = FakePort::default();
+        *port.lock_clears.borrow_mut() = true;
+        // Page 4 with a 1024 byte page is address 0x1000.
+        let (outcome, writes) = port.run(|flash| flash.erase_page(0x1000));
+        assert!(outcome.is_ok());
+
+        let control = FlashRegisters::f1().control;
+        let programmed: Vec<u32> = writes
+            .iter()
+            .filter(|(at, _)| *at == control)
+            .map(|(_, value)| *value)
+            .collect();
+        // Select the operation, then the same value with the start bit. This
+        // layout has no page number in the control register: the page is named
+        // by the address written to the address register instead.
+        assert_eq!(programmed[0], CONTROL_PAGE_ERASE);
+        assert_eq!(programmed[1], CONTROL_PAGE_ERASE | CONTROL_START);
+        // And the control register is cleared afterwards.
+        assert_eq!(*programmed.last().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_program_writes_halfwords_and_waits_after_each() {
+        let port = FakePort::default();
+        *port.lock_clears.borrow_mut() = true;
+        let (outcome, writes) =
+            port.run(|flash| flash.program(0x0800_0000, &[0x34, 0x12, 0x78, 0x56]));
+        assert!(outcome.is_ok());
+
+        // Only the writes into the flash itself, not the controller registers,
+        // which sit higher in the address space.
+        let data: Vec<(u32, u32)> = writes
+            .iter()
+            .filter(|(at, _)| (0x0800_0000..0x4000_0000).contains(at))
+            .cloned()
+            .collect();
+        assert_eq!(
+            data,
+            vec![(0x0800_0000, 0x0000_1234), (0x0800_0002, 0x0000_5678)]
+        );
+    }
+
+    #[test]
+    fn an_odd_length_is_refused_before_anything_is_written() {
+        let port = FakePort::default();
+        let (outcome, writes) = port.run(|flash| flash.program(0x0800_0000, &[1, 2, 3]));
+        assert!(outcome.is_err());
+        assert!(writes.is_empty());
+    }
+
+    #[test]
+    fn a_latched_error_stops_the_operation() {
+        let port = FakePort::default();
+        *port.lock_clears.borrow_mut() = true;
+        *port.error.borrow_mut() = true;
+        let (outcome, _) = port.run(|flash| flash.erase_page(0));
+        assert!(outcome.is_err());
+    }
+
+    #[test]
+    fn erasing_a_range_covers_every_page_it_touches() {
+        let port = FakePort::default();
+        *port.lock_clears.borrow_mut() = true;
+        // Starting midway through a page, 3000 bytes spans three pages of 1024.
+        let (outcome, writes) = port.run(|flash| flash.erase_range(0x1000, 3000, &mut |_, _| {}));
+        assert!(outcome.is_ok());
+        let control = FlashRegisters::f1().control;
+        let selects = writes
+            .iter()
+            .filter(|(at, value)| *at == control && *value != 0 && *value & CONTROL_START == 0)
+            .count();
+        assert_eq!(selects, 3);
+    }
+
+    #[test]
+    fn a_page_size_of_zero_is_refused_instead_of_dividing_by_it() {
+        // The page size arrives from a caller, and the erase arithmetic divides
+        // by it. A zero used to reach the division, which panics and takes the
+        // sidecar process down with it.
+        let state = FakePort::default();
+        let registers = FlashRegisters::f1();
+        let mut port = FakeAccess {
+            writes: Rc::clone(&state.writes),
+            reads: Rc::clone(&state.reads),
+            busy_polls: Rc::clone(&state.busy_polls),
+            error: Rc::clone(&state.error),
+            lock_clears: Rc::clone(&state.lock_clears),
+            locked: Rc::clone(&state.locked),
+            registers,
+        };
+        let mut flash = InternalFlash::new(&mut port, registers, 0);
+
+        let error = flash
+            .erase_range(0x0800_0000, 2048, &mut |_, _| {})
+            .expect_err("a page size of zero must be refused");
+        assert!(error.detail.contains("page size of zero"), "{error}");
+
+        // Refused at the edge: nothing reaches the controller, and no poll
+        // touches the part.
+        assert!(state.writes.borrow().is_empty());
+        assert!(state.reads.borrow().is_empty());
+    }
+}
