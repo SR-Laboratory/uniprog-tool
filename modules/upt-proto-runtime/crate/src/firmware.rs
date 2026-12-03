@@ -7,14 +7,22 @@
 //!   `nand`, `spi`, `flash`) loaded byte-for-byte;
 //! - Intel HEX (`hex`, `ihex`, `mcs`);
 //! - Motorola S-record (`srec`, `s19`, `s28`, `s37`, `mot`);
-//! - Microsoft UF2 (`uf2`, recognised by magic regardless of extension).
+//! - Microsoft UF2 (`uf2`, and by magic for extensions that are not raw
+//!   images).
 //!
-//! Files picked through the dialog's "All files" fallback are sniffed by
-//! content (UF2 magic / Intel HEX start code / S-record start code) and
-//! otherwise treated as raw images.
+//! A raw extension decides the format on its own: the bytes are returned
+//! as-is, so a raw image that happens to begin with `:` or `S` is never misread
+//! as a text format. Every other extension — including files picked through the
+//! dialog's "All files" fallback — is sniffed by content (UF2 magic / Intel HEX
+//! start code / S-record start code) and otherwise treated as a raw image.
 
 use std::path::Path;
 
+/// Extensions that always mean "raw image". Listed in the module comment above;
+/// the two have to stay in step.
+const RAW_EXTENSIONS: &[&str] = &[
+    "bin", "rom", "img", "fw", "dump", "eep", "eeprom", "nand", "spi", "flash",
+];
 const IHEX_EXTENSIONS: &[&str] = &["hex", "ihex", "mcs"];
 const SREC_EXTENSIONS: &[&str] = &["srec", "s19", "s28", "s37", "mot"];
 
@@ -47,8 +55,15 @@ pub fn load_firmware_file(path: &str) -> Result<(Vec<u8>, &'static str), String>
         return parse_uf2(&raw).map(|bytes| (bytes, "UF2"));
     }
 
-    // Raw extension or "All files" fallback: sniff well-known containers so
-    // a renamed file still decodes correctly.
+    // A raw extension settles it: the file is returned byte-for-byte without
+    // sniffing. A raw image is free to start with `:` or `S`, and running the
+    // parsers over it would turn a valid image into a load error.
+    if RAW_EXTENSIONS.contains(&ext.as_str()) {
+        return Ok((raw, "原始镜像"));
+    }
+
+    // Unknown extension or "All files" fallback: sniff well-known containers
+    // so a renamed file still decodes correctly.
     if looks_like_uf2(&raw) {
         return parse_uf2(&raw).map(|bytes| (bytes, "UF2"));
     }
@@ -525,6 +540,33 @@ mod tests {
         let (bytes, format) = load_firmware_file(uf2_path.to_str().unwrap()).unwrap();
         assert_eq!(bytes.len(), 256);
         assert_eq!(format, "UF2");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_raw_image_starting_with_the_intel_hex_start_code_stays_raw() {
+        let dir =
+            std::env::temp_dir().join(format!("uniprogrammer-fw-raw-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // A raw image may begin with `:`. With a raw extension the bytes come
+        // back untouched; the content here does not parse as HEX, so sniffing it
+        // would have failed the load instead of returning the image.
+        let raw: &[u8] = b":01000000AA55\n\x00\xFF raw image";
+        let path = dir.join("colon.bin");
+        std::fs::write(&path, raw).unwrap();
+        let (bytes, format) = load_firmware_file(path.to_str().unwrap()).unwrap();
+        assert_eq!(bytes, raw);
+        assert_eq!(format, "原始镜像");
+
+        // An unknown extension is still sniffed, so the dialog's "All files"
+        // fallback keeps decoding renamed containers.
+        let sniffed = dir.join("colon.dat");
+        std::fs::write(&sniffed, ":01000000AA55\n").unwrap();
+        let (bytes, format) = load_firmware_file(sniffed.to_str().unwrap()).unwrap();
+        assert_eq!(bytes, vec![0xAA]);
+        assert_eq!(format, "Intel HEX");
 
         std::fs::remove_dir_all(&dir).ok();
     }
