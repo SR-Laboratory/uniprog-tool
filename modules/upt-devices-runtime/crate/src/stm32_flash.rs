@@ -90,6 +90,24 @@ const STATUS_CLEAR: u32 = (1 << 5) | (1 << 2) | (1 << 4);
 /// Number of times to poll the status register before giving up.
 const POLL_LIMIT: usize = 100_000;
 
+/// Reject a run that is not a whole number of halfwords.
+///
+/// Shared by both programming paths so the rule and its message cannot drift
+/// apart. The core path used to drop a trailing byte silently and report
+/// success, which left half a write behind while the caller believed all of it
+/// had landed.
+/// `operation` is `&'static str` because it is stored in the error verbatim, and
+/// both call sites pass a literal.
+fn ensure_whole_halfwords(operation: &'static str, data: &[u8]) -> Result<(), SwdError> {
+    if !data.chunks_exact(2).remainder().is_empty() {
+        return Err(SwdError::new(
+            operation,
+            format!("{} bytes is not a whole number of halfwords", data.len()),
+        ));
+    }
+    Ok(())
+}
+
 /// Programming an internal flash.
 pub struct InternalFlash<'a> {
     port: &'a mut dyn TargetAccess,
@@ -204,12 +222,7 @@ impl<'a> InternalFlash<'a> {
             return Ok(());
         }
         // A halfword is two bytes, so an odd length cannot be programmed.
-        if !data.chunks_exact(2).remainder().is_empty() {
-            return Err(SwdError::new(
-                "program",
-                format!("{} bytes is not a whole number of halfwords", data.len()),
-            ));
-        }
+        ensure_whole_halfwords("program", data)?;
 
         self.unlocked()?;
         self.clear_flags()?;
@@ -246,9 +259,11 @@ impl<'a> InternalFlash<'a> {
         data: &[u8],
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<(), SwdError> {
-        if data.len() < 2 {
+        if data.is_empty() {
             return Ok(());
         }
+        // The same rule the debugger-side path applies.
+        ensure_whole_halfwords("program", data)?;
 
         // The routine sits below the initial stack pointer, which the part
         // reports in the first word of its flash. The stack grows down from
@@ -498,6 +513,37 @@ mod tests {
         let (outcome, writes) = port.run(|flash| flash.program(0x0800_0000, &[1, 2, 3]));
         assert!(outcome.is_err());
         assert!(writes.is_empty());
+    }
+
+    #[test]
+    fn the_core_routine_refuses_an_odd_length_before_touching_the_part() {
+        let port = FakePort::default();
+        let (outcome, writes) =
+            port.run(|flash| flash.program_via_core(0x0800_0000, &[1, 2, 3], &mut |_, _| {}));
+        let error = outcome.expect_err("three bytes must be refused");
+        assert!(
+            error.detail.contains("not a whole number of halfwords"),
+            "{error}"
+        );
+        // The routine reads the initial stack pointer from 0x0800_0000 before
+        // it does anything else, so an empty read log is the proof that the
+        // length check returned first and no register was touched.
+        assert!(writes.is_empty());
+        assert!(port.reads.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_core_routine_refuses_a_single_byte() {
+        let port = FakePort::default();
+        let (outcome, writes) =
+            port.run(|flash| flash.program_via_core(0x0800_0000, &[1], &mut |_, _| {}));
+        let error = outcome.expect_err("a single byte must be refused");
+        assert!(
+            error.detail.contains("1 bytes is not a whole number"),
+            "{error}"
+        );
+        assert!(writes.is_empty());
+        assert!(port.reads.borrow().is_empty());
     }
 
     #[test]
