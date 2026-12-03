@@ -111,7 +111,7 @@ pub fn boot_with_ui(ui: Arc<dyn UiHost>) -> Result<AppRuntime, String> {
     if debug_console {
         console::attach();
         std::env::set_var("UNIPROG_DEBUG_CONSOLE", "1");
-        runtime::log_info("调试控制台已启用");
+        runtime::log_info("debug console enabled");
     }
 
     let host = HostContext::new(runtime::exe_dir());

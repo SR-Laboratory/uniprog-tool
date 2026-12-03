@@ -53,13 +53,13 @@ fn load_chip_lib(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     if s.lib.is_some() {
         return Ok("芯片库已加载".to_string());
     }
-    log_info("load_chip_lib: 开始加载芯片库");
+    log_info("load_chip_lib: loading chip library");
     let base = exe_dir();
     let xml_path = base.join("chiplib.xml");
     let bin_path = base.join("chiplib.bin");
     let lib = chiplib::Chiplib::load_auto(path_str(&xml_path)?, path_str(&bin_path)?)?;
     log_info(&format!(
-        "load_chip_lib: 加载成功，共 {} 条芯片记录",
+        "load_chip_lib: loaded {} chip records",
         lib.entry_count()
     ));
     s.lib = Some(lib);
@@ -127,7 +127,7 @@ async fn initialize(
     let name = base_name.to_string();
     s.connected_device = Some(name.clone());
     log_info(&format!(
-        "initialize: 设备打开并完成 SPI 自检，已连接 {name}"
+        "initialize: device opened, SPI self-check passed, connected to {name}"
     ));
     // TODO: VCC/IO 电平切换尚未与硬件绑定，先不输出目标电压日志；
     // 后续实现电压控制后再恢复为：
@@ -149,7 +149,7 @@ async fn connect_serprog(
     s.detected = None;
     s.connected_device = Some(info.clone());
     s.serprog = Some(dev);
-    log_info(&format!("connect_serprog: 已连接 {info}"));
+    log_info(&format!("connect_serprog: connected to {info}"));
     Ok(format!("已连接: {}", info))
 }
 
@@ -229,7 +229,7 @@ async fn detect_chip(
     }
 
     let mut s = state.lock().map_err(|e| e.to_string())?;
-    log_info("detect_chip: 开始识别芯片");
+    log_info("detect_chip: identifying chip");
 
     if s.sidecar_adapter.is_some() && s.sidecar_device.is_some() {
         let selection = SidecarSelection {
@@ -245,7 +245,7 @@ async fn detect_chip(
         };
         let id_str = format!("{:02X}{:02X}{:02X}", id[0], id[1], id[2]);
         log_info(&format!(
-            "detect_chip: Sidecar {}/{} 返回 JEDEC ID {id_str}",
+            "detect_chip: Sidecar {}/{} returned JEDEC ID {id_str}",
             selection.adapter, selection.device_id
         ));
 
@@ -265,7 +265,7 @@ async fn detect_chip(
             );
             s.detected = Some(detected);
             log_info(&format!(
-                "detect_chip: 匹配成功 {} / {} (JEDEC {id_str})",
+                "detect_chip: matched {} / {} (JEDEC {id_str})",
                 info.vendor, info.model
             ));
             return Ok(ChipDetectResult {
@@ -284,7 +284,7 @@ async fn detect_chip(
     let result = core::detect_chip(&mut s)?;
     log_info(&format!(
         "detect_chip: {}",
-        result.text.lines().next().unwrap_or("完成")
+        result.text.lines().next().unwrap_or("done")
     ));
     Ok(result)
 }
@@ -376,7 +376,7 @@ async fn chip_erase(
     let mut s = state.lock().map_err(|e| e.to_string())?;
     let mut router = router_state.lock().map_err(|e| e.to_string())?;
     log_info(&format!(
-        "chip_erase: 开始擦除 bad_block_mode={bad_block_mode:?}"
+        "chip_erase: starting erase, bad_block_mode={bad_block_mode:?}"
     ));
     let result = operations::chip_erase(
         &mut s,
@@ -469,7 +469,7 @@ async fn read_chip(
         },
         Some(&mut router),
     )?;
-    log_info(&format!("read_chip: 读取完成 {} 字节", data.len()));
+    log_info(&format!("read_chip: read complete, {} bytes", data.len()));
     Ok(tauri::ipc::Response::new(data))
 }
 
@@ -511,7 +511,7 @@ async fn write_chip(
     let mut s = state.lock().map_err(|e| e.to_string())?;
     let mut router = router_state.lock().map_err(|e| e.to_string())?;
     log_info(&format!(
-        "write_chip: {} 字节 start_addr=0x{start_addr:X} force_segmented={force_segmented:?} bad_block_mode={bad_block_mode:?}",
+        "write_chip: {} bytes start_addr=0x{start_addr:X} force_segmented={force_segmented:?} bad_block_mode={bad_block_mode:?}",
         data.len()
     ));
     let result = operations::write_chip(
@@ -549,7 +549,7 @@ async fn verify_chip(
     let mut s = state.lock().map_err(|e| e.to_string())?;
     let mut router = router_state.lock().map_err(|e| e.to_string())?;
     log_info(&format!(
-        "verify_chip: {} 字节 start_addr=0x{start_addr:X} bad_block_mode={bad_block_mode:?}",
+        "verify_chip: {} bytes start_addr=0x{start_addr:X} bad_block_mode={bad_block_mode:?}",
         data.len()
     ));
     let result = operations::verify_chip(
@@ -1220,7 +1220,9 @@ fn swd_identify_at(
     router: &mut HalRouter,
     divider: u16,
 ) -> Result<SwdIdentifyResult, String> {
-    log_info(&format!("swd_identify: 开始识别（divider {divider}）"));
+    log_info(&format!(
+        "swd_identify: starting identification (divider {divider})"
+    ));
 
     let selection = match ensure_debug_selection(state, router) {
         Ok(selection) => selection,
@@ -1260,7 +1262,7 @@ fn swd_identify_at(
             Ok(_) => continue,
             Err(error) => {
                 log_info(&format!(
-                    "swd_identify: 形态 {:?} 无响应: {error}",
+                    "swd_identify: shape {:?} not responding: {error}",
                     shape.address_space
                 ));
                 continue;
@@ -1271,7 +1273,7 @@ fn swd_identify_at(
         }
 
         if let Err(error) = router.swd_power_up(&selection.adapter, &selection.device_id) {
-            log_info(&format!("swd_identify: 上电失败: {error}"));
+            log_info(&format!("swd_identify: power-up failed: {error}"));
         }
 
         if let Some((family, candidate, models)) = read_id_sources(state, router, &selection) {
@@ -1420,7 +1422,7 @@ async fn swd_read_chip(
 
     data.truncate(length);
     log_info(&format!(
-        "swd_read_chip: 0x{address:08X} 读回 {} 字节",
+        "swd_read_chip: 0x{address:08X} read back {} bytes",
         data.len()
     ));
     Ok(tauri::ipc::Response::new(data))
@@ -1523,7 +1525,7 @@ fn ensure_debug_selection(
         s.sidecar_device = Some(device.id.clone());
     }
     log_info(&format!(
-        "ensure_debug_selection: 自动选择 {adapter} / {}",
+        "ensure_debug_selection: auto-selected {adapter} / {}",
         device.id
     ));
     Ok(SidecarSelection {

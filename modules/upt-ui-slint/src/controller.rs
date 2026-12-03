@@ -202,7 +202,7 @@ impl SlintController {
                 state.serprog = Some(device);
                 state.detected = None;
                 state.connected_device = Some(name.clone());
-                log_info(&format!("slint: 已连接 {name}"));
+                log_info(&format!("slint: connected to {name}"));
                 Ok(name)
             }
             kind @ ("ch341" | "ch347" | "ch347f") => {
@@ -234,7 +234,7 @@ impl SlintController {
                 state.serprog = None;
                 state.detected = None;
                 state.connected_device = Some(name.clone());
-                log_info(&format!("slint: 已连接 {name}"));
+                log_info(&format!("slint: connected to {name}"));
                 Ok(name)
             }
             other => Err(format!("未知编程器类型: {other}")),
@@ -255,7 +255,7 @@ impl SlintController {
 
             match result {
                 Ok(text) => {
-                    log_info("slint: 芯片识别完成");
+                    log_info("slint: chip identified");
                     this.send(SlintAppEvent::Status("芯片识别完成".to_string()));
                     this.send(SlintAppEvent::Chip(text));
                 }
@@ -338,7 +338,7 @@ impl SlintController {
             this.send(SlintAppEvent::Busy(false));
             match result {
                 Ok((length, preview)) => {
-                    log_info(&format!("slint: 读取完成 {length} 字节"));
+                    log_info(&format!("slint: read complete, {length} bytes"));
                     this.send(SlintAppEvent::Status(format!("读取完成：{length} 字节")));
                     this.send(SlintAppEvent::ReadData { length, preview });
                 }
@@ -487,7 +487,7 @@ impl SlintController {
         self.send(SlintAppEvent::Busy(false));
         match result {
             Ok(message) => {
-                log_info(&format!("slint: {label}完成: {message}"));
+                log_info(&format!("slint: {label} done: {message}"));
                 self.send(SlintAppEvent::Status(format!("{label}完成：{message}")));
             }
             Err(error) => self.send(SlintAppEvent::Error(format!("{label}失败：{error}"))),
