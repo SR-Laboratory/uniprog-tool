@@ -90,6 +90,17 @@ const STATUS_CLEAR: u32 = (1 << 5) | (1 << 2) | (1 << 4);
 /// Number of times to poll the status register before giving up.
 const POLL_LIMIT: usize = 100_000;
 
+/// Where the core's memory starts. Every Cortex-M part puts SRAM here.
+const SRAM_BASE: u32 = 0x2000_0000;
+
+/// Where the programming routine goes when the part has no vector table yet.
+///
+/// A blank part reports `0xFFFFFFFF` as its initial stack pointer, so there is
+/// no stack to place the routine below. Nothing runs on the part then and the
+/// routine never touches the stack, so the bottom of SRAM is a safe home; the
+/// offset leaves the very first words free for parts that mirror a table there.
+const ROUTINE_WITHOUT_VECTORS: u32 = SRAM_BASE + 0x100;
+
 /// Reject a run that is not a whole number of halfwords.
 ///
 /// Shared by both programming paths so the rule and its message cannot drift
@@ -265,17 +276,20 @@ impl<'a> InternalFlash<'a> {
         // The same rule the debugger-side path applies.
         ensure_whole_halfwords("program", data)?;
 
-        // The routine sits below the initial stack pointer, which the part
-        // reports in the first word of its flash. The stack grows down from
-        // there, and a routine this short never reaches it.
+        // The routine normally sits below the initial stack pointer, which the
+        // part reports in the first word of its flash: the stack grows down from
+        // there, so a routine this short placed below it is never reached.
+        //
+        // An erased part reports 0xFFFFFFFF there, and programming an erased
+        // part is the ordinary case rather than an edge one. With no vector
+        // table there is no stack to stay clear of either, so fall back to the
+        // bottom of SRAM instead of refusing the write.
         let initial_sp = self.port.read(0x0800_0000)?;
-        let routine_at = initial_sp.wrapping_sub(64) & !3;
-        if !(0x2000_0000..=0x2000_FFFF).contains(&routine_at) {
-            return Err(SwdError::new(
-                "routine",
-                format!("the stack pointer 0x{initial_sp:08X} is not in memory"),
-            ));
-        }
+        let routine_at = if (SRAM_BASE..SRAM_BASE + 0x1_0000).contains(&initial_sp) {
+            initial_sp.wrapping_sub(64) & !3
+        } else {
+            ROUTINE_WITHOUT_VECTORS
+        };
 
         self.port.write(routine_at, 0xBE00_8001)?;
 
@@ -365,6 +379,9 @@ mod tests {
         /// Whether the unlock keys are accepted.
         lock_clears: Rc<RefCell<bool>>,
         locked: Rc<RefCell<bool>>,
+        /// What the vector table's first word reports. An erased part answers
+        /// `0xFFFFFFFF`; a programmed one answers its initial stack pointer.
+        initial_sp: Rc<RefCell<u32>>,
     }
 
     impl FakePort {
@@ -375,6 +392,7 @@ mod tests {
             let error = Rc::clone(&self.error);
             let lock_clears = Rc::clone(&self.lock_clears);
             let locked = Rc::clone(&self.locked);
+            let initial_sp = Rc::clone(&self.initial_sp);
             let registers = FlashRegisters::f1();
 
             let mut port = FakeAccess {
@@ -384,6 +402,7 @@ mod tests {
                 error,
                 lock_clears,
                 locked,
+                initial_sp,
                 registers,
             };
             let mut flash = InternalFlash::new(&mut port, registers, 1024);
@@ -400,6 +419,7 @@ mod tests {
         error: Rc<RefCell<bool>>,
         lock_clears: Rc<RefCell<bool>>,
         locked: Rc<RefCell<bool>>,
+        initial_sp: Rc<RefCell<u32>>,
         registers: FlashRegisters,
     }
 
@@ -423,6 +443,9 @@ mod tests {
                 let locked = self.locked.borrow();
                 return Ok(if *locked { CONTROL_LOCK } else { 0 });
             }
+            if address == 0x0800_0000 {
+                return Ok(*self.initial_sp.borrow());
+            }
             Ok(0)
         }
 
@@ -436,6 +459,48 @@ mod tests {
             }
             Ok(())
         }
+
+        // The routine ends in a breakpoint, so the core is at rest after every
+        // hand-over. The real transport reads DHCSR for this; without it the
+        // core path cannot be exercised at all.
+        fn core_halted(&mut self) -> Result<bool, SwdError> {
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_blank_part_gets_a_routine_where_no_stack_would_be() {
+        let port = FakePort::default();
+        // An erased part: the first word of flash is all ones.
+        *port.initial_sp.borrow_mut() = 0xFFFF_FFFF;
+        let (outcome, writes) = port.run(|flash| {
+            flash.program_via_core(0x0800_0000, &[0x11, 0x22, 0x33, 0x44], &mut |_, _| {})
+        });
+        assert!(
+            outcome.is_ok(),
+            "programming an erased part is the ordinary case: {outcome:?}"
+        );
+        assert_eq!(routine_address(&writes), Some(ROUTINE_WITHOUT_VECTORS));
+    }
+
+    #[test]
+    fn the_routine_sits_below_the_stack_pointer_when_the_part_reports_one() {
+        let port = FakePort::default();
+        *port.initial_sp.borrow_mut() = 0x2000_0748;
+        let (outcome, writes) =
+            port.run(|flash| flash.program_via_core(0x0800_0000, &[0x11, 0x22], &mut |_, _| {}));
+        assert!(outcome.is_ok(), "{outcome:?}");
+        // 0x2000_0748 - 64, rounded down to a word.
+        assert_eq!(routine_address(&writes), Some(0x2000_0708));
+    }
+
+    /// The routine's address is the value handed to the core just before its
+    /// program counter is set.
+    fn routine_address(writes: &[(u32, u32)]) -> Option<u32> {
+        writes
+            .windows(2)
+            .find(|pair| pair[1].0 == DCRSR && pair[1].1 == DCRSR_WRITE | u32::from(CORE_PC))
+            .map(|pair| pair[0].1)
     }
 
     #[test]
@@ -584,6 +649,7 @@ mod tests {
             error: Rc::clone(&state.error),
             lock_clears: Rc::clone(&state.lock_clears),
             locked: Rc::clone(&state.locked),
+            initial_sp: Rc::clone(&state.initial_sp),
             registers,
         };
         let mut flash = InternalFlash::new(&mut port, registers, 0);
