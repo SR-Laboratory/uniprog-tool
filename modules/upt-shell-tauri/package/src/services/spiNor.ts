@@ -75,6 +75,10 @@ export function useSpiNor() {
 
   // ── 检测芯片 ────────────────────────────────────────────────────────────────
   async function detectChip() {
+    // Detection has an `/await` in the middle of it (the model picker), so a
+    // second press would run a second flow whose result lands last and overwrites
+    // the first, and whose cleanup clears the running flag the first one needs.
+    if (store.isRunning) return
     store.isRunning = true
     store.detectStatus = 'detecting'
     store.currentOp = '检测芯片'
