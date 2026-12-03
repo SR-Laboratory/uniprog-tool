@@ -230,9 +230,13 @@ impl Chiplib {
                 }
                 id_str.push(b as char);
             }
-            let attrs = Self::parse_data_attrs(
-                &self.data[entry.data_offset as usize..][..entry.data_len as usize],
-            );
+            // A damaged index entry addresses no payload. Skipping it leaves
+            // the chip un-enriched instead of aborting the whole import with a
+            // panic; `load_bin` already refuses files where this can happen.
+            let Some(data_slice) = Self::entry_slice(&self.data, entry) else {
+                continue;
+            };
+            let attrs = Self::parse_data_attrs(data_slice);
             let model = attrs.get("model").cloned().unwrap_or_default();
             let vendor = attrs.get("vendor").cloned().unwrap_or_default();
 
@@ -340,17 +344,18 @@ impl Chiplib {
         self.entries
             .binary_search_by(|e| e.id.cmp(&key))
             .ok()
-            .map(|idx| {
+            .and_then(|idx| {
                 let entry = &self.entries[idx];
-                let data_slice =
-                    &self.data[entry.data_offset as usize..][..entry.data_len as usize];
+                // A damaged index entry addresses no data; report the chip as
+                // absent instead of panicking on the slice.
+                let data_slice = self.entry_data(entry)?;
                 let attrs = Self::parse_data_attrs(data_slice);
                 let vendor = attrs.get("vendor").cloned().unwrap_or_default();
                 let model = attrs.get("model").cloned().unwrap_or_default();
                 let protocol = attrs.get("protocol").cloned().unwrap_or_default();
                 let size = attrs.get("size").and_then(|v| v.parse().ok()).unwrap_or(0);
                 let page = attrs.get("page").and_then(|v| v.parse().ok()).unwrap_or(0);
-                ChipInfo {
+                Some(ChipInfo {
                     id: id_str.to_string(),
                     vendor,
                     model,
@@ -358,7 +363,7 @@ impl Chiplib {
                     size,
                     page,
                     attrs,
-                }
+                })
             })
     }
 
@@ -391,17 +396,18 @@ impl Chiplib {
         }
 
         (first..=last)
-            .map(|idx| {
+            .filter_map(|idx| {
                 let entry = &self.entries[idx];
-                let data_slice =
-                    &self.data[entry.data_offset as usize..][..entry.data_len as usize];
+                // One entry with a bad offset must not hide the other parts
+                // sharing this id, and it must not panic either.
+                let data_slice = self.entry_data(entry)?;
                 let attrs = Self::parse_data_attrs(data_slice);
                 let vendor = attrs.get("vendor").cloned().unwrap_or_default();
                 let model = attrs.get("model").cloned().unwrap_or_default();
                 let protocol = attrs.get("protocol").cloned().unwrap_or_default();
                 let size = attrs.get("size").and_then(|v| v.parse().ok()).unwrap_or(0);
                 let page = attrs.get("page").and_then(|v| v.parse().ok()).unwrap_or(0);
-                ChipInfo {
+                Some(ChipInfo {
                     id: id_str.to_string(),
                     vendor,
                     model,
@@ -409,7 +415,7 @@ impl Chiplib {
                     size,
                     page,
                     attrs,
-                }
+                })
             })
             .collect()
     }
@@ -418,7 +424,11 @@ impl Chiplib {
     /// I2C / Microwire / EEPROM chips that have no JEDEC ID).
     pub fn find_by_model(&self, protocol: &str, vendor: &str, model: &str) -> Option<ChipInfo> {
         for entry in &self.entries {
-            let data_slice = &self.data[entry.data_offset as usize..][..entry.data_len as usize];
+            // Skip an entry whose payload is missing; the rest of the table is
+            // still searchable.
+            let Some(data_slice) = self.entry_data(entry) else {
+                continue;
+            };
             let attrs = Self::parse_data_attrs(data_slice);
             if attrs.get("protocol").map(String::as_str) != Some(protocol)
                 || attrs.get("vendor").map(String::as_str) != Some(vendor)
@@ -445,18 +455,55 @@ impl Chiplib {
         self.entries.len()
     }
 
+    /// Data section slice addressed by one index entry.
+    ///
+    /// The offsets come from the file, so a damaged index can name a range
+    /// past the end of the data section, and slicing that range directly
+    /// panics. Every reader goes through here instead and treats such an entry
+    /// as absent, so one bad index entry cannot take the process down.
+    /// `load_bin` already rejects files like that; this is the second line of
+    /// defence for indexes built in memory.
+    fn entry_data(&self, entry: &IndexEntry) -> Option<&[u8]> {
+        Self::entry_slice(&self.data, entry)
+    }
+
+    /// The same lookup against a standalone data section, for loops that
+    /// already hold a mutable borrow of `self.entries` and therefore cannot
+    /// borrow all of `self`.
+    ///
+    /// The returned slice borrows `data`, not `entry`, so the lifetime is
+    /// spelled out: with two input references and no `self`, elision has no
+    /// rule to pick the output lifetime.
+    fn entry_slice<'a>(data: &'a [u8], entry: &IndexEntry) -> Option<&'a [u8]> {
+        let start = entry.data_offset as usize;
+        let end = start.checked_add(entry.data_len as usize)?;
+        data.get(start..end)
+    }
+
     /// Number of entries per protocol, ordered by the fixed protocol id.
+    ///
+    /// Every entry lands in exactly one row, so the counts sum to
+    /// [`Chiplib::entry_count`]. An id outside `PROTOCOL_NAMES` — only
+    /// reachable from a damaged index — shares the trailing `Unknown` row
+    /// rather than disappearing from the total.
     pub fn protocol_counts(&self) -> Vec<(String, usize)> {
-        let mut counts: Vec<(u16, usize)> = (0..=11).map(|id| (id, 0)).collect();
+        // Sized from the protocol table itself: extending `PROTOCOL_NAMES` is
+        // the only step needed, and no id can fall off a hard-coded bound.
+        let unknown_row = PROTOCOL_NAMES.len();
+        let mut counts = vec![0usize; unknown_row + 1];
         for entry in &self.entries {
-            if (entry.protocol as usize) < counts.len() {
-                counts[entry.protocol as usize].1 += 1;
+            let id = entry.protocol as usize;
+            if id < unknown_row {
+                counts[id] += 1;
+            } else {
+                counts[unknown_row] += 1;
             }
         }
         counts
             .into_iter()
+            .enumerate()
             .filter(|(_, count)| *count > 0)
-            .map(|(id, count)| (protocol_id_to_name(id), count))
+            .map(|(id, count)| (protocol_id_to_name(id as u16), count))
             .collect()
     }
 
@@ -480,8 +527,10 @@ impl Chiplib {
         let mut seen = std::collections::HashSet::new();
         for entry in &self.entries {
             if entry.protocol == proto_id {
-                let data_slice =
-                    &self.data[entry.data_offset as usize..][..entry.data_len as usize];
+                // A missing payload names no vendor; skip it rather than panic.
+                let Some(data_slice) = self.entry_data(entry) else {
+                    continue;
+                };
                 let attrs = Self::parse_data_attrs(data_slice);
                 if let Some(vendor) = attrs.get("vendor") {
                     if seen.insert(vendor.clone()) {
@@ -500,8 +549,10 @@ impl Chiplib {
         let mut models = Vec::new();
         for entry in &self.entries {
             if entry.protocol == proto_id {
-                let data_slice =
-                    &self.data[entry.data_offset as usize..][..entry.data_len as usize];
+                // A missing payload names no model; skip it rather than panic.
+                let Some(data_slice) = self.entry_data(entry) else {
+                    continue;
+                };
                 let attrs = Self::parse_data_attrs(data_slice);
                 if let Some(vendor) = attrs.get("vendor") {
                     if vendor == vendor_name {
@@ -546,7 +597,33 @@ impl Chiplib {
             std::slice::from_raw_parts(ptr, count).to_vec()
         };
         let data_start = header.data_offset as usize;
+        if data_start > file.len() {
+            // The offset comes from the file header. A truncated download or a
+            // hand-edited header can point past the end, and slicing there
+            // panics, so the file is refused instead. `load_auto` then falls
+            // back to the XML source and rewrites the bin.
+            return Err(format!(
+                "数据段偏移 {} 超过文件长度 {}",
+                data_start,
+                file.len()
+            ));
+        }
         let data = file[data_start..].to_vec();
+        // Every index entry has to address a range inside that data section.
+        // A truncated file usually still carries a readable index, so this is
+        // the check that catches it.
+        for (index, entry) in entries.iter().enumerate() {
+            let end = u64::from(entry.data_offset) + u64::from(entry.data_len);
+            if end > data.len() as u64 {
+                return Err(format!(
+                    "第 {} 个索引项越界: offset {} + len {} 超过数据段 {} 字节",
+                    index,
+                    entry.data_offset,
+                    entry.data_len,
+                    data.len()
+                ));
+            }
+        }
         Ok(Chiplib {
             entries,
             data,
@@ -809,14 +886,23 @@ impl Chiplib {
         protocol: &str,
         extra_attrs: &[(&str, &str)],
     ) -> Result<(), String> {
+        // Same guard as `upsert_chip`: a longer id makes the copy below panic.
+        // An empty id stays legal here because `upsert_chip` already rejects it
+        // on the insert path, and an existing entry can carry one.
+        if id.len() > MAX_ID_LEN {
+            return Err(format!("无效 ID: {}", id));
+        }
         let mut id_bytes = [0u8; MAX_ID_LEN];
         id_bytes[..id.len()].copy_from_slice(id.as_bytes());
 
         let result = if let Ok(idx) = self.entries.binary_search_by(|e| e.id.cmp(&id_bytes)) {
             let entry = &self.entries[idx];
-            let mut attrs = Self::parse_data_attrs(
-                &self.data[entry.data_offset as usize..][..entry.data_len as usize],
-            );
+            // The attributes live behind this offset. Without them the merge
+            // would rewrite the chip empty, so the entry is refused instead.
+            let Some(data_slice) = self.entry_data(entry) else {
+                return Err(format!("芯片 {} 的索引项越界，无法合并", id));
+            };
+            let mut attrs = Self::parse_data_attrs(data_slice);
             if attrs.get("vendor").filter(|v| !v.is_empty()).is_none() && !vendor.is_empty() {
                 attrs.insert("vendor".into(), vendor.to_string());
             }
@@ -943,44 +1029,43 @@ fn parse_attr_string(s: &str) -> Vec<(String, String)> {
     attrs
 }
 
+/// Names of the protocols an index entry can carry, in id order.
+///
+/// This table is the single source of truth: [`protocol_id_to_name`],
+/// [`protocol_name_to_id`] and [`Chiplib::protocol_counts`] all derive from it,
+/// so adding a protocol means extending this one list and nothing else. Ids are
+/// positions in the on-disk format, so a new protocol may only be appended.
+const PROTOCOL_NAMES: &[&str] = &[
+    "SPI_EC",
+    "SPI_DATA_45",
+    "SPI_NAND",
+    "SPI_NOR",
+    "SPI_EEPROM",
+    "SPI_F-RAM",
+    "I2C",
+    "I2C_F-RAM",
+    "I2C_SPD",
+    "Microwire",
+    "AVR",
+    "MCU",
+    "PARALLEL_NAND",
+    "SWD",
+];
+
 fn protocol_id_to_name(id: u16) -> String {
-    match id {
-        0 => "SPI_EC".to_string(),
-        1 => "SPI_DATA_45".to_string(),
-        2 => "SPI_NAND".to_string(),
-        3 => "SPI_NOR".to_string(),
-        4 => "SPI_EEPROM".to_string(),
-        5 => "SPI_F-RAM".to_string(),
-        6 => "I2C".to_string(),
-        7 => "I2C_F-RAM".to_string(),
-        8 => "I2C_SPD".to_string(),
-        9 => "Microwire".to_string(),
-        10 => "AVR".to_string(),
-        11 => "MCU".to_string(),
-        12 => "PARALLEL_NAND".to_string(),
-        13 => "SWD".to_string(),
-        _ => "Unknown".to_string(),
-    }
+    PROTOCOL_NAMES
+        .get(id as usize)
+        .copied()
+        .unwrap_or("Unknown")
+        .to_string()
 }
 
 fn protocol_name_to_id(name: &str) -> u16 {
-    match name {
-        "SPI_EC" => 0,
-        "SPI_DATA_45" => 1,
-        "SPI_NAND" => 2,
-        "SPI_NOR" => 3,
-        "SPI_EEPROM" => 4,
-        "SPI_F-RAM" => 5,
-        "I2C" => 6,
-        "I2C_F-RAM" => 7,
-        "I2C_SPD" => 8,
-        "Microwire" => 9,
-        "AVR" => 10,
-        "MCU" => 11,
-        "PARALLEL_NAND" => 12,
-        "SWD" => 13,
-        _ => 0xFF,
-    }
+    PROTOCOL_NAMES
+        .iter()
+        .position(|candidate| *candidate == name)
+        .map(|position| position as u16)
+        .unwrap_or(0xFF)
 }
 
 #[cfg(test)]
@@ -1218,5 +1303,272 @@ mod tests {
         assert_eq!(prepend.protocol, "SPI_NAND");
         assert_eq!(prepend.attr("dummyMode"), Some("prepend"));
         assert_eq!(prepend.attr("readMode"), Some("dual"));
+    }
+
+    /// One entry as a test states it: id, protocol number, and its attributes.
+    type ChipSpec<'a> = (&'a str, u16, &'a [(&'a str, &'a str)]);
+
+    /// Build a library in memory: one `(id, protocol, attributes)` triple per
+    /// entry. Entries are sorted by id like a file-loaded index, so the binary
+    /// searches in the readers work on the result.
+    fn lib_from_specs(specs: &[ChipSpec<'_>]) -> Chiplib {
+        let mut entries = Vec::new();
+        let mut data = Vec::new();
+        for (id, protocol, attrs) in specs {
+            let mut blob = Vec::new();
+            for (key, value) in attrs.iter() {
+                blob.extend_from_slice(key.as_bytes());
+                blob.push(b'=');
+                blob.extend_from_slice(value.as_bytes());
+                blob.push(0);
+            }
+            let mut id_bytes = [0u8; MAX_ID_LEN];
+            let src = id.as_bytes();
+            let len = src.len().min(MAX_ID_LEN);
+            id_bytes[..len].copy_from_slice(&src[..len]);
+            entries.push(IndexEntry {
+                id: id_bytes,
+                data_offset: data.len() as u32,
+                data_len: blob.len() as u16,
+                protocol: *protocol,
+            });
+            data.extend_from_slice(&blob);
+        }
+        entries.sort_by_key(|entry| entry.id);
+        Chiplib {
+            entries,
+            data,
+            version: 20260816,
+        }
+    }
+
+    /// Serialize a library the way `save_bin` does, so `load_bin` can be fed a
+    /// deliberately damaged file.
+    fn synth_bin(header: Header, entries: &[IndexEntry], data: &[u8]) -> Vec<u8> {
+        let mut plain = Vec::new();
+        plain.extend_from_slice(&header.magic.to_le_bytes());
+        plain.extend_from_slice(&header.version.to_le_bytes());
+        plain.extend_from_slice(&header.chip_count.to_le_bytes());
+        plain.extend_from_slice(&header.data_offset.to_le_bytes());
+        plain.extend_from_slice(&header.index_entry_size.to_le_bytes());
+        plain.extend_from_slice(&header.padding.to_le_bytes());
+        for entry in entries {
+            plain.extend_from_slice(&entry.id);
+            plain.extend_from_slice(&entry.data_offset.to_le_bytes());
+            plain.extend_from_slice(&entry.data_len.to_le_bytes());
+            plain.extend_from_slice(&entry.protocol.to_le_bytes());
+        }
+        plain.extend_from_slice(data);
+        obfuscate(&plain)
+    }
+
+    fn temp_bin_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("upt-chipdb-test-{}-{name}.bin", std::process::id()))
+    }
+
+    #[test]
+    fn protocol_counts_covers_every_protocol_and_sums_to_the_entry_count() {
+        // One chip per protocol id. Ids 12 (PARALLEL_NAND) and 13 (SWD) are the
+        // ones a hard-coded bound of twelve used to drop, so both have to be
+        // reported for the rows to add up to entry_count().
+        let mut entries = Vec::new();
+        let mut data = Vec::new();
+        for id in 0..PROTOCOL_NAMES.len() as u16 {
+            let blob = format!(
+                "vendor=Test\0model=Part{id}\0protocol={}\0",
+                protocol_id_to_name(id)
+            );
+            let mut id_bytes = [0u8; MAX_ID_LEN];
+            let text = format!("{id:02X}");
+            id_bytes[..text.len()].copy_from_slice(text.as_bytes());
+            entries.push(IndexEntry {
+                id: id_bytes,
+                data_offset: data.len() as u32,
+                data_len: blob.len() as u16,
+                protocol: id,
+            });
+            data.extend_from_slice(blob.as_bytes());
+        }
+        entries.sort_by_key(|entry| entry.id);
+        let lib = Chiplib {
+            entries,
+            data,
+            version: 20260816,
+        };
+
+        let counts = lib.protocol_counts();
+        assert_eq!(
+            counts.len(),
+            PROTOCOL_NAMES.len(),
+            "every protocol must get a row: {counts:?}"
+        );
+        assert_eq!(
+            counts.iter().map(|(_, count)| count).sum::<usize>(),
+            lib.entry_count(),
+            "the rows must add up to entry_count(): {counts:?}"
+        );
+        for (id, expected) in [(12u16, "PARALLEL_NAND"), (13, "SWD")] {
+            assert!(
+                counts
+                    .iter()
+                    .any(|(name, count)| name == expected && *count == 1),
+                "id {id} ({expected}) is missing from {counts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_protocol_id_is_counted_instead_of_dropped() {
+        // A damaged index can carry an id past the table. Dropping it would
+        // make the rows disagree with entry_count(), which is the bug.
+        let mut lib =
+            lib_from_specs(&[("EF4018", 3, &[("vendor", "Winbond"), ("model", "W25Q128")])]);
+        lib.entries.push(IndexEntry {
+            id: [0xAA; MAX_ID_LEN],
+            data_offset: 0,
+            data_len: 0,
+            protocol: 0xFFFF,
+        });
+
+        let counts = lib.protocol_counts();
+        assert_eq!(
+            counts.iter().map(|(_, count)| count).sum::<usize>(),
+            lib.entry_count(),
+            "{counts:?}"
+        );
+        assert!(
+            counts
+                .iter()
+                .any(|(name, count)| name == "Unknown" && *count == 1),
+            "{counts:?}"
+        );
+    }
+
+    #[test]
+    fn an_index_entry_outside_the_data_section_is_skipped_instead_of_panicking() {
+        // The two shapes a damaged file leaves behind: an offset past the data
+        // section and a length that runs past its end. Neither may panic.
+        for (offset_delta, len) in [(8u32, 4u16), (0, u16::MAX)] {
+            let mut lib =
+                lib_from_specs(&[("EF4018", 3, &[("vendor", "Winbond"), ("model", "W25Q128")])]);
+            let data_len = lib.data.len() as u32;
+            lib.entries[0].data_offset = data_len + offset_delta;
+            lib.entries[0].data_len = len;
+
+            assert!(lib.find_by_id("EF4018").is_none());
+            assert!(lib.find_all_by_id("EF4018").is_empty());
+            assert!(lib.find_by_model("SPI_NOR", "Winbond", "W25Q128").is_none());
+            assert!(lib.list_vendors("SPI_NOR").is_empty());
+            assert!(lib.list_models("SPI_NOR", "Winbond").is_empty());
+
+            // The merge path cannot read the attributes, so it refuses rather
+            // than writing the chip back empty.
+            assert!(lib
+                .upsert_chip_merge("EF4018", "Winbond", "W25Q128", "SPI_NOR", &[])
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn load_bin_refuses_a_data_offset_past_the_end_of_the_file() {
+        let entries = [IndexEntry {
+            id: *b"EF4018\0\0\0\0\0\0\0\0\0\0",
+            data_offset: 0,
+            data_len: 2,
+            protocol: 3,
+        }];
+        let header = Header {
+            magic: MAGIC,
+            version: 20260816,
+            chip_count: 1,
+            // Past the end of a file that only carries the two data bytes.
+            data_offset: 4096,
+            index_entry_size: size_of::<IndexEntry>() as u16,
+            padding: 0,
+        };
+        let path = temp_bin_path("offset-past-eof");
+        fs::write(&path, synth_bin(header, &entries, b"ab")).unwrap();
+
+        let loaded = Chiplib::load_bin(path.to_str().unwrap());
+        let _ = fs::remove_file(&path);
+
+        let Err(error) = loaded else {
+            panic!("a data offset past EOF must be refused");
+        };
+        assert!(error.contains("数据段偏移"), "{error}");
+    }
+
+    #[test]
+    fn load_bin_refuses_an_entry_that_runs_past_the_data_section() {
+        // Header is consistent but the single entry claims 64 bytes where the
+        // file only carries two: what a truncated download looks like.
+        let entries = [IndexEntry {
+            id: *b"EF4018\0\0\0\0\0\0\0\0\0\0",
+            data_offset: 0,
+            data_len: 64,
+            protocol: 3,
+        }];
+        let header = Header {
+            magic: MAGIC,
+            version: 20260816,
+            chip_count: 1,
+            data_offset: (size_of::<Header>() + size_of::<IndexEntry>()) as u32,
+            index_entry_size: size_of::<IndexEntry>() as u16,
+            padding: 0,
+        };
+        let path = temp_bin_path("truncated-data");
+        fs::write(&path, synth_bin(header, &entries, b"ab")).unwrap();
+
+        let loaded = Chiplib::load_bin(path.to_str().unwrap());
+        let _ = fs::remove_file(&path);
+
+        let Err(error) = loaded else {
+            panic!("an entry past the data must be refused");
+        };
+        assert!(error.contains("索引项越界"), "{error}");
+    }
+
+    #[test]
+    fn upsert_chip_merge_refuses_an_id_longer_than_the_index_field() {
+        let mut lib = lib_from_specs(&[]);
+        // One byte past MAX_ID_LEN: the copy into the index field used to panic.
+        let overlong = "0123456789ABCDEF0";
+        assert_eq!(overlong.len(), MAX_ID_LEN + 1);
+
+        let error = lib
+            .upsert_chip_merge(overlong, "Vendor", "Model", "SPI_NOR", &[])
+            .expect_err("an overlong id must be refused");
+
+        assert!(error.contains("无效 ID"), "{error}");
+        assert_eq!(lib.entry_count(), 0);
+    }
+
+    #[test]
+    fn import_imsprog_dat_skips_an_entry_it_cannot_read() {
+        // The importer reads the payload of every entry before matching it. A
+        // damaged entry used to panic there; now that chip is just left alone.
+        let mut lib =
+            lib_from_specs(&[("EF4018", 3, &[("vendor", "Winbond"), ("model", "W25Q128")])]);
+        let data_len = lib.data.len() as u32;
+        lib.entries[0].data_offset = data_len + 8;
+
+        // One 68-byte EZP record: comma separated text first, the JEDEC id at
+        // 0x32/0x31/0x30. Byte 1 is part of that text and therefore non-zero,
+        // which is what keeps the record from being read as the end marker.
+        let mut record = [0u8; 68];
+        let text = b"0,Winbond,W25Q128";
+        record[..text.len()].copy_from_slice(text);
+        record[0x32] = 0xEF;
+        record[0x31] = 0x40;
+        record[0x30] = 0x18;
+
+        let path = temp_bin_path("importer-dat").with_extension("dat");
+        fs::write(&path, record).unwrap();
+        let result = lib.import_imsprog_dat(path.to_str().unwrap());
+        let _ = fs::remove_file(&path);
+
+        let stats = result.expect("a damaged entry must not fail the whole import");
+        assert_eq!(stats.entries_updated, 0);
+        assert_eq!(stats.matched_by_id, 0);
     }
 }
