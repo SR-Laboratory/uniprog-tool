@@ -994,25 +994,31 @@ export function useSpiNor() {
   // 兜底路径：纯前端 Blob + <a> 触发下载。
   // format: 'bin' 直接写二进制；'hex' 输出 Intel HEX 格式（:llaaaatt[dd...]cc）
 
+  /// One Intel HEX record: length, address, type, payload, checksum.
+  function hexRecord(addr: number, type: number, payload: number[]): string {
+    const ll = payload.length
+    const sum = ll + ((addr >> 8) & 0xff) + (addr & 0xff) + type + payload.reduce((a, b) => a + b, 0)
+    const cc = (~sum + 1) & 0xff
+    const head = [ll, (addr >> 8) & 0xff, addr & 0xff, type, ...payload, cc]
+    return ':' + head.map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()
+  }
+
   function buildIntelHex(data: Uint8Array): string {
     const lines: string[] = []
     const RECORD_LEN = 16
+    // A record address is sixteen bits wide, so anything past 64 KiB has to be
+    // selected explicitly by an extended-linear-address record. Without one the
+    // address restarts silently every 64 KiB and only the last such run survives
+    // a round trip -- the saved file is not a legal image at all.
+    let upper = 0
     for (let addr = 0; addr < data.length; addr += RECORD_LEN) {
-      const chunk = data.slice(addr, addr + RECORD_LEN)
-      const ll = chunk.length
-      const addrHi = (addr >> 8) & 0xff
-      const addrLo = addr & 0xff
-
-      let sum = ll + addrHi + addrLo + 0x00 // type=00
-      for (const b of chunk) sum += b
-      const cc = (~sum + 1) & 0xff
-
-      const ddStr = Array.from(chunk)
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('')
-      lines.push(
-        `:${ll.toString(16).padStart(2, '0')}${addrHi.toString(16).padStart(2, '0')}${addrLo.toString(16).padStart(2, '0')}00${ddStr}${cc.toString(16).padStart(2, '0')}`.toUpperCase(),
-      )
+      const chunk = Array.from(data.subarray(addr, addr + RECORD_LEN))
+      const high = (addr >>> 16) & 0xffff
+      if (high !== upper) {
+        upper = high
+        lines.push(hexRecord(0, 0x04, [(high >> 8) & 0xff, high & 0xff]))
+      }
+      lines.push(hexRecord(addr & 0xffff, 0x00, chunk))
     }
     lines.push(':00000001FF')
     return lines.join('\r\n') + '\r\n'
