@@ -61,6 +61,20 @@ fn error_response(id: u64, code: i32, message: impl Into<String>) -> Value {
     json!({ "id": id, "error": { "code": code, "message": message.into() } })
 }
 
+/// Result payload of the `handshake` method.
+///
+/// `protocol_version` is what `SidecarClient::handshake` in `upt-hal-runtime`
+/// checks before it will talk to this process; a response without it is
+/// rejected outright, so every client of this sidecar fails to connect.
+fn handshake_result() -> Value {
+    json!({
+        "protocol_version": 1,
+        "name": "upt.chipdb",
+        "version": "1.0.0",
+        "plugin_api": 1,
+    })
+}
+
 fn lib_state() -> &'static Mutex<Option<Chiplib>> {
     static LIB: OnceLock<Mutex<Option<Chiplib>>> = OnceLock::new();
     LIB.get_or_init(|| Mutex::new(None))
@@ -210,14 +224,7 @@ fn main() {
                     params.get("name").and_then(Value::as_str).unwrap_or("?"),
                     params.get("version").and_then(Value::as_str).unwrap_or("?")
                 );
-                success_response(
-                    id,
-                    json!({
-                        "name": "upt.chipdb",
-                        "version": "1.0.0",
-                        "plugin_api": 1,
-                    }),
-                )
+                success_response(id, handshake_result())
             }
             "load" => handle_load(id, &params),
             "lookup" => handle_lookup(id, &params),
@@ -239,4 +246,31 @@ fn main() {
     }
 
     eprintln!("[upt.chipdb] exiting");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handshake_reports_the_protocol_version_the_client_requires() {
+        // `SidecarClient::handshake` refuses a result without
+        // `protocol_version == 1`, so a handshake that omits it makes this
+        // sidecar unusable no matter what else it reports.
+        let result = handshake_result();
+        assert_eq!(
+            result.get("protocol_version").and_then(Value::as_u64),
+            Some(1),
+            "{result}"
+        );
+        assert_eq!(result.get("plugin_api").and_then(Value::as_u64), Some(1));
+
+        // And through the response envelope the client actually parses.
+        let response = success_response(7, result);
+        assert_eq!(
+            response["result"]["protocol_version"].as_u64(),
+            Some(1),
+            "{response}"
+        );
+    }
 }
