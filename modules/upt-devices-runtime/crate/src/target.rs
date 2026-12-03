@@ -67,6 +67,17 @@ pub struct CoreState {
     pub lockup: bool,
 }
 
+/// The largest single transfer this layer will carry out.
+///
+/// Lengths arrive from a caller — over IPC, over the sidecar protocol — and are
+/// used to size an allocation and to compute a byte count. An unbounded value
+/// therefore either overflows the arithmetic or asks for an allocation that
+/// cannot be satisfied, and either way the failure lands far from the request
+/// that caused it. Sixty-four megabytes is far more than any part this reaches
+/// holds internally, and it is the same ceiling the sidecar protocol already
+/// puts on a frame.
+pub const MAX_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
+
 /// Everything that touches a target's memory or core.
 ///
 /// Only the two word transfers are required. Everything else has a default that

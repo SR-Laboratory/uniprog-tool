@@ -160,6 +160,18 @@ pub const WAKE_JTAG_TO_DORMANT_TO_SWD: &[u8] = &[
     0x19, 0xA0, 0xF1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
 ];
 
+/// Whether this is [`WAKE_JTAG_TO_SWD`], the plain switch sequence.
+///
+/// Compared by content, because a `const` slice is not guaranteed to keep one
+/// address across uses: `std::ptr::eq` can report a different address for two
+/// uses of the same constant, which made the retry in
+/// [`Ch347Swd::identify_trying_both`] repeat the sequence that had just failed
+/// instead of trying the other one. The two sequences differ in length and in
+/// all but two bytes, so content tells them apart.
+pub fn is_plain_switch(wake: &[u8]) -> bool {
+    wake == WAKE_JTAG_TO_SWD
+}
+
 /// Which address space version the part speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressSpace {
@@ -775,7 +787,7 @@ impl Ch347Swd {
             }
         }
 
-        let other = if std::ptr::eq(shape.wake, WAKE_JTAG_TO_SWD) {
+        let other = if is_plain_switch(shape.wake) {
             WAKE_JTAG_TO_DORMANT_TO_SWD
         } else {
             WAKE_JTAG_TO_SWD
@@ -1579,6 +1591,30 @@ mod tests {
         assert_eq!(AddressSpace::Adiv5.select(0, ADIV5_TAR), 0x00);
         assert_eq!(AddressSpace::Adiv5.select(0, ADIV5_DRW), 0x00);
         assert_eq!(AddressSpace::Adiv5.select(0x20, ADIV5_CSW), 0x2000_0000);
+    }
+
+    // ---- wake sequence selection -----------------------------------------
+    //
+    // Which sequence the retry uses is a content question, not an address one.
+
+    #[test]
+    fn the_two_wake_sequences_differ_in_content() {
+        // Everything below leans on this: if the sequences compared equal, the
+        // choice could not be made by content at all. They differ in length and,
+        // in the common prefix, in all but two bytes.
+        assert_ne!(WAKE_JTAG_TO_SWD.len(), WAKE_JTAG_TO_DORMANT_TO_SWD.len());
+        assert_ne!(WAKE_JTAG_TO_SWD, WAKE_JTAG_TO_DORMANT_TO_SWD);
+    }
+
+    #[test]
+    fn the_plain_switch_is_recognised_by_content_not_by_address() {
+        // A separate allocation holding the same bytes sits at a different
+        // address. Pointer equality calls that unrecognised; content equality
+        // has to see it as the plain switch, because the caller's sequence may
+        // be a copy of the constant rather than the constant itself.
+        let copy = WAKE_JTAG_TO_SWD.to_vec();
+        assert!(is_plain_switch(&copy));
+        assert!(!is_plain_switch(WAKE_JTAG_TO_DORMANT_TO_SWD));
     }
 
     // ---- transfer size limit ---------------------------------------------

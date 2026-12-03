@@ -474,7 +474,7 @@ fn handle_swd_identify(
                 id,
                 json!({
                     "device_id": device_id,
-                    "wake_used": if std::ptr::eq(used, WAKE_JTAG_TO_SWD) { "switch" } else { "dormant" },
+                    "wake_used": if swd::is_plain_switch(used) { "switch" } else { "dormant" },
                 }),
             )
         }
@@ -587,6 +587,18 @@ fn handle_swd_read_words(
     let count = op.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
     if count == 0 {
         return error_response(id, INVALID_PARAMS, "count must be non-zero");
+    }
+    // Same reasoning as the byte-at-a-time read: the count drives an allocation
+    // on both sides of the wire, so it is bounded before it is used.
+    if count > upt_devices::target::MAX_TRANSFER_BYTES / 4 {
+        return error_response(
+            id,
+            INVALID_PARAMS,
+            format!(
+                "count {count} exceeds the {} word transfer limit",
+                upt_devices::target::MAX_TRANSFER_BYTES / 4
+            ),
+        );
     }
     let batch = op.get("batch").and_then(Value::as_u64).unwrap_or(64) as usize;
 
@@ -763,6 +775,18 @@ fn handle_swd_read_memory(
             id,
             INVALID_PARAMS,
             "length must be a non-zero multiple of four",
+        );
+    }
+    // The length becomes an allocation and a loop count, so it is bounded before
+    // either happens rather than after.
+    if length > upt_devices::target::MAX_TRANSFER_BYTES {
+        return error_response(
+            id,
+            INVALID_PARAMS,
+            format!(
+                "length {length} exceeds the {} byte transfer limit",
+                upt_devices::target::MAX_TRANSFER_BYTES
+            ),
         );
     }
 
