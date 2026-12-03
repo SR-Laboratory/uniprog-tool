@@ -13,6 +13,11 @@ use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 
 use upt_devices::ch34x::{self, Ch34xDevice, Ch34xSettings, ChipKind, DeviceMode};
+use upt_devices::stm32_flash::WordPort;
+use upt_devices::swd::{
+    self, AddressSpace, Ch347Swd, PortShape, SwdError, WAKE_JTAG_TO_DORMANT_TO_SWD,
+    WAKE_JTAG_TO_SWD,
+};
 
 const FRAME_HEADER_LEN: usize = 4;
 const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
@@ -170,7 +175,7 @@ fn device_json(id: String, kind: &str, detail: String) -> Value {
 }
 
 #[cfg(hal_backend_dll)]
-fn probe_devices() -> Vec<Value> {
+fn probe_programmer_devices() -> Vec<Value> {
     match ch34x::DllHal::enumerate() {
         Ok(devices) => devices
             .into_iter()
@@ -191,7 +196,7 @@ fn probe_devices() -> Vec<Value> {
 }
 
 #[cfg(hal_backend_libusb)]
-fn probe_devices() -> Vec<Value> {
+fn probe_programmer_devices() -> Vec<Value> {
     if let Err(e) = rusb::devices() {
         eprintln!("[upt_ch34x_sidecar] probe enumeration error: {e}");
         return Vec::new();
@@ -211,9 +216,38 @@ fn probe_devices() -> Vec<Value> {
 }
 
 #[cfg(not(any(hal_backend_dll, hal_backend_libusb)))]
-fn probe_devices() -> Vec<Value> {
+fn probe_programmer_devices() -> Vec<Value> {
     eprintln!("[upt_ch34x_sidecar] probe enumeration unavailable: no CH34X HAL backend configured");
     Vec::new()
+}
+
+/// Prefix of a device id that selects the debug path instead of the programmer.
+const SWD_DEVICE_PREFIX: &str = "swd:ch347f:";
+
+/// Every device that can be driven: the programmer paths first, then the debug
+/// path.
+///
+/// The debug adapter is discovered through the interface the vendor driver
+/// exposes, not through libusb or the vendor library, so it is found even where
+/// neither of those enumerations reports a CH347F. Only that adapter gains SWD,
+/// which is what keeps the debug-only parts out of reach on anything else.
+fn probe_devices() -> Vec<Value> {
+    let mut devices = probe_programmer_devices();
+
+    match swd::enumerate_interfaces() {
+        Ok(paths) => {
+            for index in 0..paths.len() {
+                devices.push(device_json(
+                    format!("{SWD_DEVICE_PREFIX}{index}"),
+                    "ch347f",
+                    format!("CH347F debug interface {index}"),
+                ));
+            }
+        }
+        Err(error) => eprintln!("[upt_ch34x_sidecar] SWD enumeration error: {error}"),
+    }
+
+    devices
 }
 
 fn handle_open(
@@ -227,6 +261,36 @@ fn handle_open(
         .and_then(Value::as_str)
         .unwrap_or("?");
     eprintln!("[upt_ch34x_sidecar] open device={device_id}");
+
+    // The debug path addresses the adapter's driver interface directly, so it
+    // has its own id shape and does not go through the programmer setup.
+    if let Some(index) = device_id.strip_prefix(SWD_DEVICE_PREFIX) {
+        let index: usize = match index.parse() {
+            Ok(index) => index,
+            Err(_) => {
+                return error_response(
+                    id,
+                    INVALID_PARAMS,
+                    format!("invalid SWD index in {device_id}"),
+                )
+            }
+        };
+        return match Ch347Swd::open_index(index) {
+            Ok(adapter) => {
+                let sid = format!("swd-session-{next_session_id}");
+                *next_session_id += 1;
+                *session = Some(Session {
+                    id: sid.clone(),
+                    backend: SessionBackend::Swd {
+                        adapter,
+                        shape: None,
+                    },
+                });
+                success_response(id, json!({ "session_id": sid }))
+            }
+            Err(e) => error_response(id, SERVER_ERROR, format!("failed to open {device_id}: {e}")),
+        };
+    }
 
     let parsed = match parse_ch34x_device_id(device_id) {
         Ok(parsed) => parsed,
@@ -244,7 +308,7 @@ fn handle_open(
             *next_session_id += 1;
             *session = Some(Session {
                 id: sid.clone(),
-                device,
+                backend: SessionBackend::Programmer(device),
             });
             success_response(id, json!({ "session_id": sid }))
         }
@@ -335,12 +399,425 @@ fn handle_spi_transact(id: u64, op: &Value, device: &mut Ch34xDevice) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// Debug path helpers.
+// ---------------------------------------------------------------------------
+
+/// Build a port shape from request parameters.
+///
+/// The three things that differ between parts travel with every request rather
+/// than being remembered here, so a caller that switches parts cannot leave a
+/// stale setting behind.
+fn decode_port_shape(op: &Value) -> Result<PortShape, (i32, String)> {
+    let space = match op.get("address_space").and_then(Value::as_str) {
+        Some("adiv6") => AddressSpace::Adiv6,
+        Some("adiv5") | None => AddressSpace::Adiv5,
+        Some(other) => return Err((INVALID_PARAMS, format!("unknown address space: {other}"))),
+    };
+
+    let ap_number = op.get("ap_number").and_then(Value::as_u64).unwrap_or(0) as u32;
+
+    let wake = match op.get("wake").and_then(Value::as_str) {
+        Some("dormant") => WAKE_JTAG_TO_DORMANT_TO_SWD,
+        Some("switch") | None => WAKE_JTAG_TO_SWD,
+        Some(other) => return Err((INVALID_PARAMS, format!("unknown wake sequence: {other}"))),
+    };
+
+    let clear = op
+        .get("clear_errors_each_transfer")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    Ok(PortShape::custom(space, ap_number, wake, clear))
+}
+
+fn shape_or_error(shape: &Option<PortShape>) -> Result<PortShape, (i32, String)> {
+    shape.ok_or((
+        BUSY,
+        "port shape not set: send swd_identify first".to_string(),
+    ))
+}
+
+fn swd_error(id: u64, what: &str, error: swd::SwdError) -> Value {
+    error_response(id, SERVER_ERROR, format!("{what} failed: {error}"))
+}
+
+fn handle_swd_enter(id: u64, op: &Value, adapter: &Ch347Swd) -> Value {
+    let divider = op.get("divider").and_then(Value::as_u64).unwrap_or(1) as u16;
+    if let Err(error) = adapter.set_timeout(500, 500) {
+        return error_response(id, SERVER_ERROR, format!("timeout setup failed: {error}"));
+    }
+    match adapter.enter_swd(divider) {
+        Ok(()) => success_response(id, json!({ "divider": divider })),
+        Err(error) => error_response(id, SERVER_ERROR, format!("enter swd failed: {error}")),
+    }
+}
+
+fn handle_swd_identify(
+    id: u64,
+    op: &Value,
+    adapter: &Ch347Swd,
+    slot: &mut Option<PortShape>,
+) -> Value {
+    let shape = match decode_port_shape(op) {
+        Ok(shape) => shape,
+        Err((code, message)) => return error_response(id, code, message),
+    };
+    // Both wake sequences are tried because which one works depends on how the
+    // part came out of reset, and the caller cannot know that.
+    match adapter.identify_trying_both(shape) {
+        Ok((device_id, used)) => {
+            *slot = Some(PortShape {
+                wake: used,
+                ..shape
+            });
+            success_response(
+                id,
+                json!({
+                    "device_id": device_id,
+                    "wake_used": if std::ptr::eq(used, WAKE_JTAG_TO_SWD) { "switch" } else { "dormant" },
+                }),
+            )
+        }
+        Err(error) => swd_error(id, "identify", error),
+    }
+}
+
+fn handle_swd_power_up(id: u64, adapter: &Ch347Swd) -> Value {
+    match adapter.power_up() {
+        Ok(()) => success_response(id, json!({})),
+        Err(error) => swd_error(id, "power up", error),
+    }
+}
+
+/// Read an address from a request.
+///
+/// Accepts a number or a string, decimal or with a leading `0x`. Serialisers
+/// disagree about large values: some render anything past the signed range in
+/// scientific notation, which no integer parser accepts, so callers that cannot
+/// guarantee a plain integer can send text instead.
+fn decode_address(op: &Value) -> Option<u32> {
+    match op.get("address")? {
+        Value::Number(number) => number.as_u64().map(|value| value as u32),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            let (digits, radix) = match trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+            {
+                Some(rest) => (rest, 16),
+                None => (trimmed, 10),
+            };
+            u32::from_str_radix(digits, radix).ok()
+        }
+        _ => None,
+    }
+}
+
+/// A page size a caller sent, or why it cannot be used.
+///
+/// The erase arithmetic divides by this, so a zero has to be refused at the
+/// edge rather than turned into a division by zero deeper in.
+fn decode_page_size(op: &Value) -> Result<usize, String> {
+    let page_size = op.get("page_size").and_then(Value::as_u64).unwrap_or(1024) as usize;
+    if page_size == 0 {
+        return Err("page_size must be non-zero".to_string());
+    }
+    Ok(page_size)
+}
+
+fn handle_swd_read_word(
+    id: u64,
+    op: &Value,
+    adapter: &Ch347Swd,
+    slot: &Option<PortShape>,
+) -> Value {
+    let shape = match shape_or_error(slot) {
+        Ok(shape) => shape,
+        Err((code, message)) => return error_response(id, code, message),
+    };
+    let Some(address) = decode_address(op) else {
+        return error_response(id, INVALID_PARAMS, "missing or unreadable address");
+    };
+    match adapter.read_word(shape, address) {
+        Ok(value) => success_response(id, json!({ "value": value })),
+        Err(error) => swd_error(id, "read word", error),
+    }
+}
+
+fn handle_swd_write_word(
+    id: u64,
+    op: &Value,
+    adapter: &Ch347Swd,
+    slot: &Option<PortShape>,
+) -> Value {
+    let shape = match shape_or_error(slot) {
+        Ok(shape) => shape,
+        Err((code, message)) => return error_response(id, code, message),
+    };
+    let Some(address) = decode_address(op) else {
+        return error_response(id, INVALID_PARAMS, "missing or unreadable address");
+    };
+    let Some(value) = op.get("value").and_then(Value::as_u64) else {
+        return error_response(id, INVALID_PARAMS, "missing value");
+    };
+    match adapter.write_word(shape, address, value as u32) {
+        Ok(()) => success_response(id, json!({})),
+        Err(error) => swd_error(id, "write word", error),
+    }
+}
+
+/// Read a run of words with several travelling in one packet.
+///
+/// The per-word operation below issues seven exchanges for every word, which is
+/// fine for a handful and hopeless for a whole part. This is what a bulk read
+/// uses.
+fn handle_swd_read_words(
+    id: u64,
+    op: &Value,
+    adapter: &Ch347Swd,
+    slot: &Option<PortShape>,
+) -> Value {
+    let shape = match shape_or_error(slot) {
+        Ok(shape) => shape,
+        Err((code, message)) => return error_response(id, code, message),
+    };
+    let Some(address) = decode_address(op) else {
+        return error_response(id, INVALID_PARAMS, "missing or unreadable address");
+    };
+    let count = op.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
+    if count == 0 {
+        return error_response(id, INVALID_PARAMS, "count must be non-zero");
+    }
+    let batch = op.get("batch").and_then(Value::as_u64).unwrap_or(64) as usize;
+
+    match adapter.read_words(shape, address, count, batch) {
+        Ok(values) => {
+            let mut data = Vec::with_capacity(values.len() * 4);
+            for value in values {
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+            success_response(id, json!({ "data_b64": STANDARD.encode(&data) }))
+        }
+        Err(error) => swd_error(id, "read words", error),
+    }
+}
+
+/// Access to a halted part that also lets its core be used.
+///
+/// Programming an internal flash needs the part to do the writing, so this hands
+/// the sequences both the memory access and the core control they need.
+struct ProgrammerPort<'a> {
+    adapter: &'a Ch347Swd,
+    shape: PortShape,
+}
+
+impl upt_devices::stm32_flash::WordPort for ProgrammerPort<'_> {
+    fn read(&mut self, address: u32) -> Result<u32, SwdError> {
+        self.adapter.read_word(self.shape, address)
+    }
+
+    fn write(&mut self, address: u32, value: u32) -> Result<(), SwdError> {
+        self.adapter.write_word(self.shape, address, value)
+    }
+
+    fn write_halfword(&mut self, address: u32, value: u16) -> Result<(), SwdError> {
+        self.adapter.write_halfword(self.shape, address, value)
+    }
+
+    fn halt_core(&mut self) -> Result<(), SwdError> {
+        self.adapter.halt_core(self.shape)
+    }
+
+    fn resume_core(&mut self) -> Result<(), SwdError> {
+        self.adapter.resume_core(self.shape)
+    }
+
+    fn reset_core(&mut self) -> Result<(), SwdError> {
+        self.adapter.reset_core(self.shape)
+    }
+
+    fn core_halted(&mut self) -> Result<bool, SwdError> {
+        Ok(self.adapter.core_state(self.shape)?.halted)
+    }
+
+    fn read_core_register(&mut self, register: u16) -> Result<u32, SwdError> {
+        self.adapter.read_core_register(self.shape, register)
+    }
+
+    fn write_core_register(&mut self, register: u16, value: u32) -> Result<(), SwdError> {
+        self.adapter
+            .write_core_register(self.shape, register, value)
+    }
+}
+
+/// Erase pages of an internal flash.
+fn handle_swd_erase_internal(
+    id: u64,
+    op: &Value,
+    adapter: &Ch347Swd,
+    slot: &Option<PortShape>,
+) -> Value {
+    let shape = match shape_or_error(slot) {
+        Ok(shape) => shape,
+        Err((code, message)) => return error_response(id, code, message),
+    };
+    let Some(address) = decode_address(op) else {
+        return error_response(id, INVALID_PARAMS, "missing or unreadable address");
+    };
+    let length = op.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
+    if length == 0 {
+        return error_response(id, INVALID_PARAMS, "length must be non-zero");
+    }
+    let page_size = match decode_page_size(op) {
+        Ok(page_size) => page_size,
+        Err(message) => return error_response(id, INVALID_PARAMS, message),
+    };
+
+    let mut port = ProgrammerPort { adapter, shape };
+    let mut flash = upt_devices::stm32_flash::InternalFlash::new(
+        &mut port,
+        upt_devices::stm32_flash::FlashRegisters::f1(),
+        page_size,
+    );
+    match flash.erase_range(address, length, &mut |_, _| {}) {
+        Ok(()) => success_response(id, json!({ "erased": length })),
+        Err(error) => swd_error(id, "erase", error),
+    }
+}
+
+/// Program an internal flash, with the part doing the writing.
+fn handle_swd_program_internal(
+    id: u64,
+    op: &Value,
+    adapter: &Ch347Swd,
+    slot: &Option<PortShape>,
+) -> Value {
+    let shape = match shape_or_error(slot) {
+        Ok(shape) => shape,
+        Err((code, message)) => return error_response(id, code, message),
+    };
+    let Some(address) = decode_address(op) else {
+        return error_response(id, INVALID_PARAMS, "missing or unreadable address");
+    };
+    let Some(data_b64) = op.get("data_b64").and_then(Value::as_str) else {
+        return error_response(id, INVALID_PARAMS, "missing data_b64");
+    };
+    let Ok(bytes) = STANDARD.decode(data_b64) else {
+        return error_response(id, INVALID_PARAMS, "data_b64 is not valid base64");
+    };
+    let page_size = match decode_page_size(op) {
+        Ok(page_size) => page_size,
+        Err(message) => return error_response(id, INVALID_PARAMS, message),
+    };
+
+    let mut port = ProgrammerPort { adapter, shape };
+
+    // The core has to be stopped before it is asked to run anything.
+    if let Err(error) = port.halt_core() {
+        return swd_error(id, "halt", error);
+    }
+
+    let outcome = {
+        let mut flash = upt_devices::stm32_flash::InternalFlash::new(
+            &mut port,
+            upt_devices::stm32_flash::FlashRegisters::f1(),
+            page_size,
+        );
+        flash.program_via_core(address, &bytes, &mut |_, _| {})
+    };
+
+    // Restart the part either way: it was stopped part way through a routine,
+    // and restarting is what leaves it in a state it understands.
+    let _ = port.reset_core();
+
+    match outcome {
+        Ok(()) => success_response(id, json!({ "written": bytes.len() })),
+        Err(error) => swd_error(id, "program", error),
+    }
+}
+
+fn handle_swd_read_memory(
+    id: u64,
+    op: &Value,
+    adapter: &Ch347Swd,
+    slot: &Option<PortShape>,
+) -> Value {
+    let shape = match shape_or_error(slot) {
+        Ok(shape) => shape,
+        Err((code, message)) => return error_response(id, code, message),
+    };
+    let Some(address) = decode_address(op) else {
+        return error_response(id, INVALID_PARAMS, "missing or unreadable address");
+    };
+    let length = op.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
+    // Reads are whole words, so a length that is not a multiple of four cannot
+    // be served.
+    if length == 0 || !length.is_multiple_of(4) {
+        return error_response(
+            id,
+            INVALID_PARAMS,
+            "length must be a non-zero multiple of four",
+        );
+    }
+
+    let mut data = Vec::with_capacity(length);
+    let words = length / 4;
+    for index in 0..words {
+        let at = address.wrapping_add((index as u32) * 4);
+        match adapter.read_word(shape, at) {
+            Ok(value) => data.extend_from_slice(&value.to_le_bytes()),
+            Err(error) => return swd_error(id, "read memory", error),
+        }
+    }
+    success_response(id, json!({ "data_b64": STANDARD.encode(&data) }))
+}
+
+fn handle_swd_spi_transfer(
+    id: u64,
+    op: &Value,
+    adapter: &Ch347Swd,
+    slot: &Option<PortShape>,
+) -> Value {
+    let shape = match shape_or_error(slot) {
+        Ok(shape) => shape,
+        Err((code, message)) => return error_response(id, code, message),
+    };
+    let Some(tx_b64) = op.get("tx_b64").and_then(Value::as_str) else {
+        return error_response(id, INVALID_PARAMS, "missing tx_b64");
+    };
+    let Ok(tx) = STANDARD.decode(tx_b64) else {
+        return error_response(id, INVALID_PARAMS, "tx_b64 is not valid base64");
+    };
+    let dummy = op.get("dummy_len").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let rx_len = op.get("rx_len").and_then(Value::as_u64).unwrap_or(0) as usize;
+
+    match adapter.rp2350_spi_transfer(shape, &tx, dummy, rx_len) {
+        Ok(bytes) => success_response(id, json!({ "rx_b64": STANDARD.encode(&bytes) })),
+        Err(error) => swd_error(id, "spi transfer", error),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Main loop.
 // ---------------------------------------------------------------------------
 
+/// What a session is driving.
+///
+/// The programmer paths use the existing device abstraction. The debug path is
+/// separate because it talks to the adapter's driver interface directly rather
+/// than through the SPI or I2C setup, and its state is a port shape rather than
+/// a selected chip.
+enum SessionBackend {
+    Programmer(Ch34xDevice),
+    Swd {
+        adapter: Ch347Swd,
+        shape: Option<PortShape>,
+    },
+}
+
 struct Session {
     id: String,
-    device: Ch34xDevice,
+    backend: SessionBackend,
 }
 
 fn main() {
@@ -362,22 +839,39 @@ fn main() {
             }
         };
 
+        // Every frame is answered, including one that cannot be parsed. A
+        // request left unanswered desynchronises the stream: the client is
+        // waiting for a frame, so whatever arrives next is matched to the wrong
+        // call and nothing lines up again.
         let request: Value = match serde_json::from_slice(&payload) {
             Ok(request) => request,
-            Err(e) => {
-                eprintln!("[upt_ch34x_sidecar] invalid JSON request: {e}");
+            Err(error) => {
+                eprintln!("[upt_ch34x_sidecar] invalid JSON request: {error}");
+                let failure =
+                    error_response(0, INVALID_PARAMS, format!("invalid JSON request: {error}"));
+                if !reply(&mut writer, &failure) {
+                    break;
+                }
                 continue;
             }
         };
 
         let Some(id) = request.get("id").and_then(Value::as_u64) else {
-            eprintln!("[upt_ch34x_sidecar] request without numeric id ignored");
+            eprintln!("[upt_ch34x_sidecar] request without a numeric id");
+            let failure = error_response(0, INVALID_PARAMS, "request without a numeric id");
+            if !reply(&mut writer, &failure) {
+                break;
+            }
             continue;
         };
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
-        let response = match method {
+        // A handler that panics would otherwise end the process, and the client
+        // would see stdout close with no explanation. Catching it here turns the
+        // worst failure available — a silent dead connection — into an error the
+        // caller can report.
+        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match method {
             "handshake" => {
                 eprintln!("[upt_ch34x_sidecar] handshake");
                 success_response(
@@ -430,41 +924,106 @@ fn main() {
                     Some(current) if current.id == sid => {
                         let op = params.get("op").cloned().unwrap_or_else(|| json!({}));
                         let op_name = op.get("op").and_then(Value::as_str).unwrap_or("");
-                        match op_name {
-                            "spi_transact" => handle_spi_transact(id, &op, &mut current.device),
-                            "gpio_set" => {
-                                eprintln!("[upt_ch34x_sidecar] gpio_set denied");
-                                error_response(
+                        match &mut current.backend {
+                            SessionBackend::Programmer(device) => match op_name {
+                                "spi_transact" => handle_spi_transact(id, &op, device),
+                                "gpio_set" => {
+                                    eprintln!("[upt_ch34x_sidecar] gpio_set denied");
+                                    error_response(
+                                        id,
+                                        CAPABILITY_NOT_EXPOSED,
+                                        "capability not exposed: gpio_set",
+                                    )
+                                }
+                                other => error_response(
                                     id,
                                     CAPABILITY_NOT_EXPOSED,
-                                    "capability not exposed: gpio_set",
-                                )
-                            }
-                            other => error_response(
-                                id,
-                                CAPABILITY_NOT_EXPOSED,
-                                format!("capability not exposed: {other}"),
-                            ),
+                                    format!("capability not exposed: {other}"),
+                                ),
+                            },
+                            SessionBackend::Swd { adapter, shape } => match op_name {
+                                "swd_enter" => handle_swd_enter(id, &op, adapter),
+                                "swd_identify" => handle_swd_identify(id, &op, adapter, shape),
+                                "swd_power_up" => handle_swd_power_up(id, adapter),
+                                "swd_read_word" => handle_swd_read_word(id, &op, adapter, shape),
+                                "swd_write_word" => handle_swd_write_word(id, &op, adapter, shape),
+                                "swd_read_memory" => {
+                                    handle_swd_read_memory(id, &op, adapter, shape)
+                                }
+                                "swd_read_words" => handle_swd_read_words(id, &op, adapter, shape),
+                                "swd_program_internal" => {
+                                    handle_swd_program_internal(id, &op, adapter, shape)
+                                }
+                                "swd_erase_internal" => {
+                                    handle_swd_erase_internal(id, &op, adapter, shape)
+                                }
+                                "swd_spi_transfer" => {
+                                    handle_swd_spi_transfer(id, &op, adapter, shape)
+                                }
+                                other => error_response(
+                                    id,
+                                    CAPABILITY_NOT_EXPOSED,
+                                    format!("capability not exposed: {other}"),
+                                ),
+                            },
                         }
                     }
                     _ => error_response(id, BUSY, "execute before open or unknown session_id"),
                 }
             }
             _ => error_response(id, METHOD_NOT_FOUND, format!("method not found: {method}")),
+        }));
+
+        let response = match dispatched {
+            Ok(response) => response,
+            Err(payload) => {
+                let text = panic_text(payload.as_ref());
+                eprintln!("[upt_ch34x_sidecar] request {id} panicked: {text}");
+                error_response(id, SERVER_ERROR, text)
+            }
         };
 
-        let response_payload = serde_json::to_vec(&response).expect("response must encode");
-        if let Err(e) = write_frame(&mut writer, &response_payload) {
-            eprintln!("[upt_ch34x_sidecar] write error: {e}");
-            break;
-        }
-        if let Err(e) = writer.flush() {
-            eprintln!("[upt_ch34x_sidecar] flush error: {e}");
+        if !reply(&mut writer, &response) {
             break;
         }
     }
 
     eprintln!("[upt_ch34x_sidecar] exiting");
+}
+
+/// Write one response frame.
+///
+/// False means the pipe is gone and the caller should stop. Encoding happens
+/// here as well, so a reply that cannot be built is reported rather than
+/// panicked on.
+fn reply<W: Write>(writer: &mut W, response: &Value) -> bool {
+    let payload = match serde_json::to_vec(response) {
+        Ok(payload) => payload,
+        Err(error) => {
+            eprintln!("[upt_ch34x_sidecar] response encoding failed: {error}");
+            return false;
+        }
+    };
+    if let Err(error) = write_frame(writer, &payload) {
+        eprintln!("[upt_ch34x_sidecar] write error: {error}");
+        return false;
+    }
+    if let Err(error) = writer.flush() {
+        eprintln!("[upt_ch34x_sidecar] flush error: {error}");
+        return false;
+    }
+    true
+}
+
+/// What a caught panic was carrying.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        format!("internal error: {text}")
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        format!("internal error: {text}")
+    } else {
+        "internal error: the handler panicked".to_string()
+    }
 }
 
 #[cfg(test)]
@@ -555,5 +1114,29 @@ mod tests {
         assert!(parse_ch34x_device_id("ch34x:ch341:1:2:3").is_err());
         assert!(parse_ch34x_device_id("ch34x:ch341").is_err());
         assert!(parse_ch34x_device_id("ch34x:ch341:256:1").is_err());
+    }
+
+    #[test]
+    fn a_zero_page_size_is_refused_at_the_edge() {
+        let refused =
+            decode_page_size(&json!({ "page_size": 0 })).expect_err("a zero must be refused");
+        assert_eq!(refused, "page_size must be non-zero");
+        // Absent means the documented default; anything else is taken as given.
+        assert_eq!(decode_page_size(&json!({})), Ok(1024));
+        assert_eq!(decode_page_size(&json!({ "page_size": 4096 })), Ok(4096));
+    }
+
+    #[test]
+    fn a_caught_panic_carries_its_message() {
+        let from_str: Box<dyn std::any::Any + Send> = Box::new("boom");
+        assert_eq!(panic_text(from_str.as_ref()), "internal error: boom");
+        let from_string: Box<dyn std::any::Any + Send> = Box::new(String::from("bang"));
+        assert_eq!(panic_text(from_string.as_ref()), "internal error: bang");
+        // A panic payload need not carry text at all.
+        let unknown: Box<dyn std::any::Any + Send> = Box::new(7u32);
+        assert_eq!(
+            panic_text(unknown.as_ref()),
+            "internal error: the handler panicked"
+        );
     }
 }

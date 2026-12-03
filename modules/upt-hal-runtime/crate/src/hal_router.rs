@@ -5,7 +5,7 @@
 //! sessions and routes HAL operations such as SPI transactions to the
 //! matching adapter.
 
-use crate::upt_hal::{self, SidecarClient, SidecarDevice};
+use crate::upt_hal::{self, SidecarClient, SidecarDevice, SwdPortShape};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use upt_plugin::{LoadedPlugin, PluginKind, PluginManager};
@@ -254,6 +254,143 @@ impl HalRouter {
             .ok_or_else(|| format!("unknown adapter '{adapter_name}'"))?;
 
         adapter.client.spi_transact(&session_id, write, read_len)
+    }
+
+    // -- debug path --------------------------------------------------------
+
+    fn swd_client(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+    ) -> Result<(&mut SidecarClient, String), String> {
+        let session_id = self
+            .sessions
+            .iter()
+            .find(|s| s.adapter == adapter_name && s.device_id == device_id)
+            .map(|s| s.session_id.clone())
+            .ok_or_else(|| "BUSY: 会话不存在，请先 open".to_string())?;
+
+        let adapter = self
+            .adapters
+            .iter_mut()
+            .find(|adapter| adapter.name == adapter_name)
+            .ok_or_else(|| format!("unknown adapter '{adapter_name}'"))?;
+
+        Ok((&mut adapter.client, session_id))
+    }
+
+    /// Put a debug-capable adapter into debug mode at the given clock divider.
+    pub fn swd_enter(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        divider: u16,
+    ) -> Result<(), String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_enter(&session_id, divider)
+    }
+
+    /// Read the port identification word for one port shape.
+    pub fn swd_identify(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        shape: &SwdPortShape,
+    ) -> Result<u32, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_identify(&session_id, shape)
+    }
+
+    /// Power both debug domains and clear any latched error.
+    pub fn swd_power_up(&mut self, adapter_name: &str, device_id: &str) -> Result<(), String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_power_up(&session_id)
+    }
+
+    /// Read one word of target memory.
+    pub fn swd_read_word(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        address: u32,
+    ) -> Result<u32, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_read_word(&session_id, address)
+    }
+
+    /// Write one word of target memory.
+    pub fn swd_write_word(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        address: u32,
+        value: u32,
+    ) -> Result<(), String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_write_word(&session_id, address, value)
+    }
+
+    /// Read a run of words as little-endian bytes.
+    pub fn swd_read_memory(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        address: u32,
+        length: usize,
+    ) -> Result<Vec<u8>, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_read_memory(&session_id, address, length)
+    }
+
+    /// Read a run of words with several travelling in one packet.
+    pub fn swd_read_words(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        address: u32,
+        count: usize,
+    ) -> Result<Vec<u8>, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_read_words(&session_id, address, count)
+    }
+
+    /// Erase pages of an internal flash.
+    pub fn swd_erase_internal(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        address: u32,
+        length: usize,
+        page_size: usize,
+    ) -> Result<usize, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_erase_internal(&session_id, address, length, page_size)
+    }
+
+    /// Program an internal flash, with the part doing the writing.
+    pub fn swd_program_internal(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        address: u32,
+        data: &[u8],
+        page_size: usize,
+    ) -> Result<usize, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_program_internal(&session_id, address, data, page_size)
+    }
+
+    /// Move bytes through the target's own SPI bridge.
+    pub fn swd_spi_transfer(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        tx: &[u8],
+        dummy_len: usize,
+        rx_len: usize,
+    ) -> Result<Vec<u8>, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_spi_transfer(&session_id, tx, dummy_len, rx_len)
     }
 
     /// Close every open session best-effort, drop all clients (dropping

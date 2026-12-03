@@ -34,12 +34,100 @@ pub trait SidecarTransport: Send {
     fn recv(&mut self) -> Result<Vec<u8>, String>;
 }
 
+/// How a part's debug port has to be addressed.
+///
+/// The three fields travel with every request because they are properties of
+/// the part, not of the adapter, and a wrong combination simply produces no
+/// answer rather than an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwdPortShape {
+    /// `"adiv5"` or `"adiv6"`.
+    pub address_space: &'static str,
+    /// Access port number. Zero for most parts; the RP2350 uses 0x2000.
+    pub ap_number: u32,
+    /// `"switch"` for a port that powers up in JTAG mode, `"dormant"` for one
+    /// that needs the longer wake sequence.
+    pub wake: &'static str,
+    /// Clear a latched error around every access port transfer.
+    pub clear_errors_each_transfer: bool,
+}
+
+impl SwdPortShape {
+    /// ADIv5, port zero, plain switch sequence.
+    pub const fn adiv5() -> Self {
+        Self {
+            address_space: "adiv5",
+            ap_number: 0,
+            wake: "switch",
+            clear_errors_each_transfer: false,
+        }
+    }
+
+    /// ADIv6, port zero, plain switch sequence.
+    pub const fn adiv6() -> Self {
+        Self {
+            address_space: "adiv6",
+            ap_number: 0,
+            wake: "switch",
+            clear_errors_each_transfer: true,
+        }
+    }
+
+    /// ADIv6 with a non-zero port number, as the RP2350 needs.
+    pub const fn adiv6_port(ap_number: u32) -> Self {
+        Self {
+            address_space: "adiv6",
+            ap_number,
+            wake: "switch",
+            clear_errors_each_transfer: false,
+        }
+    }
+
+    /// Build a shape from the values a caller carries around.
+    ///
+    /// The strings come back from an earlier identification, so this rejects
+    /// anything unrecognised rather than silently falling back to a default.
+    pub fn custom_from(
+        address_space: &str,
+        ap_number: u32,
+        wake: &str,
+        clear_errors_each_transfer: bool,
+    ) -> Result<Self, String> {
+        let space: &'static str = match address_space {
+            "adiv5" => "adiv5",
+            "adiv6" => "adiv6",
+            other => return Err(format!("unknown address space: {other}")),
+        };
+        let wake: &'static str = match wake {
+            "switch" => "switch",
+            "dormant" => "dormant",
+            other => return Err(format!("unknown wake sequence: {other}")),
+        };
+        Ok(Self {
+            address_space: space,
+            ap_number,
+            wake,
+            clear_errors_each_transfer,
+        })
+    }
+}
+
 /// A device reported by a sidecar `probe`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidecarDevice {
     pub id: String,
     pub kind: String,
     pub detail: String,
+}
+
+impl SidecarDevice {
+    /// True when this device is the debug-capable adapter.
+    ///
+    /// Debug parts are offered only on an adapter that reports this kind, which
+    /// is what keeps them out of reach on anything else.
+    pub fn supports_swd(&self) -> bool {
+        self.kind == "ch347f" && self.id.starts_with("swd:")
+    }
 }
 
 /// Transport-agnostic JSON-RPC 2.0 style client for one sidecar adapter.
@@ -141,6 +229,169 @@ impl SidecarClient {
             return Err("execute op must be a JSON object".to_string());
         }
         self.request("execute", json!({ "session_id": session_id, "op": op }))
+    }
+
+    // -- debug path --------------------------------------------------------
+
+    /// Put the adapter into debug mode at the given clock divider, where 0
+    /// selects the fastest setting and 1 selects 1 MHz.
+    pub fn swd_enter(&mut self, session_id: &str, divider: u16) -> Result<(), String> {
+        let op = json!({ "op": "swd_enter", "divider": divider });
+        self.execute(session_id, &op).map(|_| ())
+    }
+
+    /// Read the port identification word for the given port shape.
+    ///
+    /// A shape the part does not use simply produces no answer, so callers may
+    /// walk through the candidates without disturbing anything.
+    pub fn swd_identify(&mut self, session_id: &str, shape: &SwdPortShape) -> Result<u32, String> {
+        let op = json!({
+            "op": "swd_identify",
+            "address_space": shape.address_space,
+            "ap_number": shape.ap_number,
+            "wake": shape.wake,
+            "clear_errors_each_transfer": shape.clear_errors_each_transfer,
+        });
+        let result = self.execute(session_id, &op)?;
+        result
+            .get("device_id")
+            .and_then(Value::as_u64)
+            .map(|value| value as u32)
+            .ok_or_else(|| "swd_identify response missing device_id".to_string())
+    }
+
+    /// Power both debug domains and clear any latched error.
+    pub fn swd_power_up(&mut self, session_id: &str) -> Result<(), String> {
+        let op = json!({ "op": "swd_power_up" });
+        self.execute(session_id, &op).map(|_| ())
+    }
+
+    /// Read one word of target memory.
+    pub fn swd_read_word(&mut self, session_id: &str, address: u32) -> Result<u32, String> {
+        let op = json!({ "op": "swd_read_word", "address": address });
+        let result = self.execute(session_id, &op)?;
+        result
+            .get("value")
+            .and_then(Value::as_u64)
+            .map(|value| value as u32)
+            .ok_or_else(|| "swd_read_word response missing value".to_string())
+    }
+
+    /// Write one word of target memory.
+    pub fn swd_write_word(
+        &mut self,
+        session_id: &str,
+        address: u32,
+        value: u32,
+    ) -> Result<(), String> {
+        let op = json!({ "op": "swd_write_word", "address": address, "value": value });
+        self.execute(session_id, &op).map(|_| ())
+    }
+
+    /// Read a run of words, returned as little-endian bytes.
+    pub fn swd_read_memory(
+        &mut self,
+        session_id: &str,
+        address: u32,
+        length: usize,
+    ) -> Result<Vec<u8>, String> {
+        let op = json!({ "op": "swd_read_memory", "address": address, "length": length });
+        let result = self.execute(session_id, &op)?;
+        let data_b64 = result
+            .get("data_b64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "swd_read_memory response missing data_b64".to_string())?;
+        STANDARD
+            .decode(data_b64)
+            .map_err(|e| format!("invalid base64 in swd_read_memory response: {e}"))
+    }
+
+    /// Read a run of words with several travelling in one packet.
+    ///
+    /// Returns little-endian bytes. This is the bulk path: the per-word
+    /// operation costs seven exchanges per word, which is unusable for a whole
+    /// part.
+    pub fn swd_read_words(
+        &mut self,
+        session_id: &str,
+        address: u32,
+        count: usize,
+    ) -> Result<Vec<u8>, String> {
+        let op = json!({ "op": "swd_read_words", "address": address, "count": count });
+        let result = self.execute(session_id, &op)?;
+        let data_b64 = result
+            .get("data_b64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "swd_read_words response missing data_b64".to_string())?;
+        STANDARD
+            .decode(data_b64)
+            .map_err(|e| format!("invalid base64 in swd_read_words response: {e}"))
+    }
+
+    /// Erase pages of an internal flash.
+    pub fn swd_erase_internal(
+        &mut self,
+        session_id: &str,
+        address: u32,
+        length: usize,
+        page_size: usize,
+    ) -> Result<usize, String> {
+        let op = json!({
+            "op": "swd_erase_internal",
+            "address": address,
+            "length": length,
+            "page_size": page_size,
+        });
+        let result = self.execute(session_id, &op)?;
+        Ok(result.get("erased").and_then(Value::as_u64).unwrap_or(0) as usize)
+    }
+
+    /// Program an internal flash, with the part doing the writing.
+    ///
+    /// Returns the number of bytes written.
+    pub fn swd_program_internal(
+        &mut self,
+        session_id: &str,
+        address: u32,
+        data: &[u8],
+        page_size: usize,
+    ) -> Result<usize, String> {
+        let op = json!({
+            "op": "swd_program_internal",
+            "address": address,
+            "data_b64": STANDARD.encode(data),
+            "page_size": page_size,
+        });
+        let result = self.execute(session_id, &op)?;
+        Ok(result.get("written").and_then(Value::as_u64).unwrap_or(0) as usize)
+    }
+
+    /// Move bytes through the target's own SPI bridge.
+    ///
+    /// This is how the external flash of a part that exposes one is reached:
+    /// the bytes are serial flash commands, and the reply is the device's
+    /// answer. Chip select is held for the whole exchange.
+    pub fn swd_spi_transfer(
+        &mut self,
+        session_id: &str,
+        tx: &[u8],
+        dummy_len: usize,
+        rx_len: usize,
+    ) -> Result<Vec<u8>, String> {
+        let op = json!({
+            "op": "swd_spi_transfer",
+            "tx_b64": STANDARD.encode(tx),
+            "dummy_len": dummy_len,
+            "rx_len": rx_len,
+        });
+        let result = self.execute(session_id, &op)?;
+        let rx_b64 = result
+            .get("rx_b64")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "swd_spi_transfer response missing rx_b64".to_string())?;
+        STANDARD
+            .decode(rx_b64)
+            .map_err(|e| format!("invalid base64 in swd_spi_transfer response: {e}"))
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {

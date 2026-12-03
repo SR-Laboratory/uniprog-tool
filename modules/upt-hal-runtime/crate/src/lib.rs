@@ -18,5 +18,5 @@ pub use sidecar_nor::SidecarNor;
 pub use spi_bus::{SidecarSpiBus, SpiBus};
 pub use upt_hal::{
     frame, spawn_sidecar, ChildTransport, SidecarClient, SidecarDevice, SidecarTransport,
-    SIDECAR_PROTOCOL_VERSION,
+    SwdPortShape, SIDECAR_PROTOCOL_VERSION,
 };
