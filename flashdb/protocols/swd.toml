@@ -1,83 +1,1720 @@
 protocol = "SWD"
-description = "ARM Cortex-M Flash database (SWD debug interface)"
+description = "ARM Cortex-M SWD debug interface and internal flash"
 
-# TEMPORARY PLACEHOLDER - not a working table yet.
+# ---------------------------------------------------------------------------
+# How a part is identified
 #
-# Support for microcontrollers programmed over SWD is planned but not
-# implemented: there is no identification, no flash algorithm loading and
-# no programming path yet. This slot is reserved ahead of that work so the
-# build does not have to change again when the parts are added.
+#   1. read DBGMCU_IDCODE; the low 12 bits are the device id
+#   2. the device id selects a density class, not a single part number
+#   3. the picker lists every part in that class and the user chooses
 #
-# Until support lands, the table stays empty and picks nothing.
+# Device ids and the erase page size come from OpenOCD's flash drivers
+# (src/flash/nor/stm32*.c). The part list and the RAM of each density class
+# come from ST: AN2606 and the CMSIS device family packs.
+# ---------------------------------------------------------------------------
+
+[identify]
+# ST debug MCU block, the same address for every STM32 family here.
+device_id_reg = 0xE0042000
+device_id_mask = 0x00000FFF
+revision_shift = 16
+# Capacity register and unique id live in system memory, not in flash.
+flash_size_reg = 0x1FFFF7E0
+unique_id_reg = 0x1FFFF7E8
+# An STM32F103C8 answers 0x410 yet reports 128 KiB over a 64 KiB die.
+flash_size_virtual = true
+
+# ---------------------------------------------------------------------------
+# Device id -> density class
 #
-# The layout each entry is meant to carry:
+# page         smallest erase unit in bytes
+# sector_max_kb  F2/F4/F7 use variable sectors; this is the largest of them
+# size_reg     flash capacity register for this family
+# regs_base    flash controller registers
+# ---------------------------------------------------------------------------
+
+[families.stm32_411]
+device_id = 0x411
+name = "F20x/21x"
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_413]
+device_id = 0x413
+name = "F40x/41x"
+max_flash_kb = 1024
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_415]
+device_id = 0x415
+name = "STM32L47/L48xx"
+max_flash_kb = 1024
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_416]
+device_id = 0x416
+name = "STM32L1xx (Cat.1 - Low/Medium Density)"
+max_flash_kb = 128
+page = 256
+size_reg = 0x1FF8004C
+regs_base = 0x40023C00
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_417]
+device_id = 0x417
+name = "STM32L0xx (Cat. 3)"
+max_flash_kb = 64
+page = 128
+size_reg = 0x1FF8007C
+regs_base = 0x40022000
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_419]
+device_id = 0x419
+name = "F42x/43x"
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_421]
+device_id = 0x421
+name = "F446"
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_423]
+device_id = 0x423
+name = "F401xB/C"
+max_flash_kb = 256
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_425]
+device_id = 0x425
+name = "STM32L0xx (Cat. 2)"
+max_flash_kb = 32
+page = 128
+size_reg = 0x1FF8007C
+regs_base = 0x40022000
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_427]
+device_id = 0x427
+name = "STM32L1xx (Cat.3 - Medium+ Density)"
+max_flash_kb = 256
+page = 256
+size_reg = 0x1FF800CC
+regs_base = 0x40023C00
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_429]
+device_id = 0x429
+name = "STM32L1xx (Cat.2)"
+max_flash_kb = 128
+page = 256
+size_reg = 0x1FF8004C
+regs_base = 0x40023C00
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_431]
+device_id = 0x431
+name = "F411"
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_433]
+device_id = 0x433
+name = "F401xD/E"
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_434]
+device_id = 0x434
+name = "F469/479"
+max_flash_kb = 2048
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_435]
+device_id = 0x435
+name = "STM32L43/L44xx"
+max_flash_kb = 256
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_436]
+device_id = 0x436
+name = "STM32L1xx (Cat.4/Cat.3 - Medium+/High Density)"
+max_flash_kb = 384
+page = 256
+size_reg = 0x1FF800CC
+regs_base = 0x40023C00
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_437]
+device_id = 0x437
+name = "STM32L1xx (Cat.5/Cat.6)"
+max_flash_kb = 512
+page = 256
+size_reg = 0x1FF800CC
+regs_base = 0x40023C00
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_441]
+device_id = 0x441
+name = "F412"
+max_flash_kb = 512
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_443]
+device_id = 0x443
+name = "STM32C01xx"
+max_flash_kb = 32
+size_reg = 0x1FFF75A0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_447]
+device_id = 0x447
+name = "STM32L0xx (Cat.5)"
+max_flash_kb = 192
+page = 128
+size_reg = 0x1FF8007C
+regs_base = 0x40022000
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_449]
+device_id = 0x449
+name = "F74x/75x"
+max_flash_kb = 1024
+sector_max_kb = 256
+page = 32768
+size_reg = 0x1FF0F442
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_44c]
+device_id = 0x44C
+name = "STM32C05xx"
+max_flash_kb = 64
+size_reg = 0x1FFF75A0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_44d]
+device_id = 0x44D
+name = "STM32C09xx"
+max_flash_kb = 256
+size_reg = 0x1FFF75A0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_450]
+device_id = 0x450
+name = "STM32H74x/75x"
+max_flash_kb = 2048
+page = 131072
+size_reg = 0x1FF1E880
+source = "stm32h7x.c (H7)"
+
+[families.stm32_451]
+device_id = 0x451
+name = "F76x/77x"
+max_flash_kb = 2048
+sector_max_kb = 256
+page = 32768
+size_reg = 0x1FF0F442
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_452]
+device_id = 0x452
+name = "F72x/73x"
+max_flash_kb = 512
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FF07A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_453]
+device_id = 0x453
+name = "STM32C03xx"
+max_flash_kb = 32
+size_reg = 0x1FFF75A0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_456]
+device_id = 0x456
+name = "STM32G05/G06xx"
+max_flash_kb = 64
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_457]
+device_id = 0x457
+name = "STM32L0xx (Cat.1)"
+max_flash_kb = 16
+page = 128
+size_reg = 0x1FF8007C
+regs_base = 0x40022000
+source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_458]
+device_id = 0x458
+name = "F410"
+max_flash_kb = 128
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_460]
+device_id = 0x460
+name = "STM32G07/G08xx"
+max_flash_kb = 128
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_461]
+device_id = 0x461
+name = "STM32L49/L4Axx"
+max_flash_kb = 1024
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_462]
+device_id = 0x462
+name = "STM32L45/L46xx"
+max_flash_kb = 512
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_463]
+device_id = 0x463
+name = "F413x/423x"
+max_flash_kb = 1536
+sector_max_kb = 128
+page = 16384
+size_reg = 0x1FFF7A22
+source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_464]
+device_id = 0x464
+name = "STM32L41/L42xx"
+max_flash_kb = 128
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_466]
+device_id = 0x466
+name = "STM32G03x/G04xx"
+max_flash_kb = 64
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_467]
+device_id = 0x467
+name = "STM32G0B/G0Cx"
+max_flash_kb = 512
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_468]
+device_id = 0x468
+name = "STM32G43/G44xx"
+max_flash_kb = 128
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_469]
+device_id = 0x469
+name = "STM32G47/G48xx"
+max_flash_kb = 512
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_470]
+device_id = 0x470
+name = "STM32L4R/L4Sxx"
+max_flash_kb = 2048
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_471]
+device_id = 0x471
+name = "STM32L4P/L4Qxx"
+max_flash_kb = 1024
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_479]
+device_id = 0x479
+name = "STM32G49/G4Axx"
+max_flash_kb = 512
+size_reg = 0x1FFF75E0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+[families.stm32_480]
+device_id = 0x480
+name = "STM32H7Ax/7Bx"
+max_flash_kb = 2048
+page = 8192
+size_reg = 0x08FFF80C
+source = "stm32h7x.c (H7)"
+
+[families.stm32_483]
+device_id = 0x483
+name = "STM32H72x/73x"
+max_flash_kb = 1024
+page = 131072
+size_reg = 0x1FF1E880
+source = "stm32h7x.c (H7)"
+
+[families.stm32_485]
+device_id = 0x485
+name = "STM32H7Rx/7Sx"
+max_flash_kb = 64
+page = 8192
+size_reg = 0x08FFF80C
+source = "stm32h7x.c (H7)"
+
+[families.stm32_493]
+device_id = 0x493
+name = "STM32C071xx"
+max_flash_kb = 128
+size_reg = 0x1FFF75A0
+regs_base = 0x40022000
+source = "stm32l4x.c (L4 and folded families)"
+
+# ---------------------------------------------------------------------------
+# Parts that answer with an ST device id but are not ST.
+# Source: OpenOCD stm32f1x.c, the rev_id switch inside case 0x410.
+# A device must not be treated as an STM32F1 until REV_ID is checked.
+# ---------------------------------------------------------------------------
+
+[revision_overrides.gd32f1x0]
+revision_id = 0x1303
+controller = "none"
+note = "GigaDevice GD32F1x0 answers like a medium-density STM32F1"
+
+[revision_overrides.gd32f3x0]
+revision_id = 0x1704
+controller = "none"
+note = "GigaDevice GD32F3x0"
+
+[revision_overrides.gd32vf103]
+revision_id = 0x1906
+controller = "none"
+note = "GigaDevice GD32VF103, RISC-V core"
+
+[revision_overrides.gd32e23x]
+revision_id = 0x1909
+controller = "none"
+note = "GigaDevice GD32E23x"
+
+# ---------------------------------------------------------------------------
+# Raspberry Pi RP2040 / RP2350
 #
-#   id      device identification word reported by the target over SWD.
-#           The leading hex digits are fixed; the rest is the part's debug
-#           device id. Parts that share a die share this value.
-#   model   part number as printed on the package.
-#   core    core family (M0+, M3, M4, M7, M33, ...). Decides which
-#           programming algorithm family applies.
-#   flash   main flash size in bytes.
-#   page    erase page or sector size in bytes.
-#   ram     RAM available for the algorithm to run in, {base, size}.
-#   algo    flash algorithm to load into the target, by name. An empty
-#           value selects the generic algorithm for `core`.
+# Identification is not the debug port id: the chip reports itself through
+# SYSINFO at 0x40000000, and the low 28 bits carry the part while the top
+# nibble carries the silicon revision.
 #
-# Parts whose identification word is unknown cannot be auto-detected; they
-# are held back until an identification method is confirmed for them.
+# 0x2927 = part 0x0002 (RP2040) + manufacturer 0x493 (Raspberry Pi)
+# 0x4927 = part 0x0004 (RP2350)
 #
-# The vendor sections below are the ones expected to carry parts. They are
-# kept even while empty, because the build requires at least one [vendors]
-# table to be present.
+# Neither part has internal user flash. The window at 0x10000000 is an external
+# QSPI device, so its size is discovered at run time rather than declared here.
+# ---------------------------------------------------------------------------
 
-[vendors.Artery]
-chips = []
+[families.rp2040]
+device_id          = 0x00002927
+device_id_mask     = 0x0FFFFFFF
+debug_protocol     = "adiv5"
+ap_number          = 0x00000000
+wake_sequence      = "jtag_to_swd"
+multidrop_instance = 0
+name               = "RP2040"
+core               = "M0+"
+sram               = 270336
+flash_base         = 0x10000000
+external_flash     = true
+source             = "OpenOCD rp2xxx.c CHIP_ID_PART 0x0002 and rp2040.cfg"
 
-[vendors.CMS]
-chips = []
+[families.rp2350]
+device_id          = 0x00004927
+device_id_mask     = 0x0FFFFFFF
+debug_protocol     = "adiv6"
+ap_number          = 0x00002000
+wake_sequence      = "jtag_to_dormant_to_swd"
+name               = "RP2350"
+core               = "M33"
+sram               = 532480
+flash_base         = 0x10000000
+external_flash     = true
+source             = "OpenOCD rp2xxx.c CHIP_ID_PART 0x0004 and rp2350.cfg"
 
-[vendors.ChipSea]
-chips = []
-
-[vendors.FudanMicro]
-chips = []
-
-[vendors.Geehy]
-chips = []
-
-[vendors.GigaDevice]
-chips = []
-
-[vendors.HDSC]
-chips = []
-
-[vendors.Hangshun]
-chips = []
-
-[vendors.MindMotion]
-chips = []
-
-[vendors.Nations]
-chips = []
-
-[vendors.Navota]
-chips = []
-
-[vendors.Nordic]
-chips = []
-
-[vendors.NXP]
-chips = []
-
-[vendors.Puya]
-chips = []
+# ---------------------------------------------------------------------------
+# Part list
+#
+# One entry per base part number. An ST ordering code is
+#   STM32 | family | pin | flash | package | temperature
+# so STM32C011F4Px and STM32C011F4UxTR are the same silicon in different
+# packages and appear once, as STM32C011F4. Package and temperature never
+# change anything a programmer does.
+#
+# id          device id the part answers with
+# ram         main system SRAM in bytes; ITCM/DTCM/CCM are separate blocks
+# page        smallest erase unit in bytes
+# id_source   "inferred" marks parts AN2606 does not list, placed with the
+#             sibling that shares their die
+#
+# Sources: AN2606 device-dependent parameters table (device id and RAM per
+# density class), OpenOCD stm32*.c (page size), ST CMSIS packs (part names
+# and flash sizes).
+# ---------------------------------------------------------------------------
 
 [vendors.ST]
-chips = []
+chips = [
+    { id = "443", model = "STM32C011D6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 6144, flash_base = 0x08000000, page = 2048 },
+    { id = "443", model = "STM32C011F4", series = "STM32C0xx", core = "M0+", size = 16384, ram = 6144, flash_base = 0x08000000, page = 2048 },
+    { id = "443", model = "STM32C011F6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 6144, flash_base = 0x08000000, page = 2048 },
+    { id = "443", model = "STM32C011J4", series = "STM32C0xx", core = "M0+", size = 16384, ram = 6144, flash_base = 0x08000000, page = 2048 },
+    { id = "443", model = "STM32C011J6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 6144, flash_base = 0x08000000, page = 2048 },
+    { id = "453", model = "STM32C031C4", series = "STM32C0xx", core = "M0+", size = 16384, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "453", model = "STM32C031C6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "453", model = "STM32C031F4", series = "STM32C0xx", core = "M0+", size = 16384, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "453", model = "STM32C031F6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "453", model = "STM32C031G4", series = "STM32C0xx", core = "M0+", size = 16384, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "453", model = "STM32C031G6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "453", model = "STM32C031K4", series = "STM32C0xx", core = "M0+", size = 16384, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "453", model = "STM32C031K6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051C6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051C8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051D8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051F6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051F8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051G6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051G8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051K6", series = "STM32C0xx", core = "M0+", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "44C", model = "STM32C051K8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071C8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071CB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071F8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071FB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071G8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071GB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071K8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071KB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071R8", series = "STM32C0xx", core = "M0+", size = 65536, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "493", model = "STM32C071RB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 24576, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091CB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091CC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091EC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091FB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091FC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091GB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091GC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091KB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091KC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091RB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C091RC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092CB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092CC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092EC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092FB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092FC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092GB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092GC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092KB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092KC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092RB", series = "STM32C0xx", core = "M0+", size = 131072, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "44D", model = "STM32C092RC", series = "STM32C0xx", core = "M0+", size = 262144, ram = 30720, flash_base = 0x08000000, page = 2048 },
+    { id = "444", model = "STM32F030C6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F030C8", series = "STM32F0xx", core = "M0", size = 65536, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F030CC", series = "STM32F0xx", core = "M0", size = 262144, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F030F4", series = "STM32F0xx", core = "M0", size = 16384, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F030K6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F030R8", series = "STM32F0xx", core = "M0", size = 65536, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F030RC", series = "STM32F0xx", core = "M0", size = 262144, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031C4", series = "STM32F0xx", core = "M0", size = 16384, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031C6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031E6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031F4", series = "STM32F0xx", core = "M0", size = 16384, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031F6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031G4", series = "STM32F0xx", core = "M0", size = 16384, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031G6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031K4", series = "STM32F0xx", core = "M0", size = 16384, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F031K6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F038C6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F038E6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F038F6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F038G6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "444", model = "STM32F038K6", series = "STM32F0xx", core = "M0", size = 32768, ram = 4096, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042C4", series = "STM32F0xx", core = "M0", size = 16384, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042C6", series = "STM32F0xx", core = "M0", size = 32768, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042F4", series = "STM32F0xx", core = "M0", size = 16384, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042F6", series = "STM32F0xx", core = "M0", size = 32768, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042G4", series = "STM32F0xx", core = "M0", size = 16384, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042G6", series = "STM32F0xx", core = "M0", size = 32768, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042K4", series = "STM32F0xx", core = "M0", size = 16384, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042K6", series = "STM32F0xx", core = "M0", size = 32768, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F042T6", series = "STM32F0xx", core = "M0", size = 32768, ram = 6144, flash_base = 0x08000000, page = 1024 },
+    { id = "445", model = "STM32F048C6", series = "STM32F0xx", core = "M0", size = 32768, ram = 6144, flash_base = 0x08000000, page = 1024, id_source = "inferred" },
+    { id = "445", model = "STM32F048G6", series = "STM32F0xx", core = "M0", size = 32768, ram = 6144, flash_base = 0x08000000, page = 1024, id_source = "inferred" },
+    { id = "445", model = "STM32F048T6", series = "STM32F0xx", core = "M0", size = 32768, ram = 6144, flash_base = 0x08000000, page = 1024, id_source = "inferred" },
+    { id = "440", model = "STM32F051C4", series = "STM32F0xx", core = "M0", size = 16384, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051C6", series = "STM32F0xx", core = "M0", size = 32768, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051C8", series = "STM32F0xx", core = "M0", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051K4", series = "STM32F0xx", core = "M0", size = 16384, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051K6", series = "STM32F0xx", core = "M0", size = 32768, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051K8", series = "STM32F0xx", core = "M0", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051R4", series = "STM32F0xx", core = "M0", size = 16384, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051R6", series = "STM32F0xx", core = "M0", size = 32768, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051R8", series = "STM32F0xx", core = "M0", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F051T8", series = "STM32F0xx", core = "M0", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F058C8", series = "STM32F0xx", core = "M0", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F058R8", series = "STM32F0xx", core = "M0", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "440", model = "STM32F058T8", series = "STM32F0xx", core = "M0", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "448", model = "STM32F070C6", series = "STM32F0xx", core = "M0", size = 32768, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F070CB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F070F6", series = "STM32F0xx", core = "M0", size = 32768, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F070RB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F071C8", series = "STM32F0xx", core = "M0", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F071CB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F071RB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F071V8", series = "STM32F0xx", core = "M0", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F071VB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F072C8", series = "STM32F0xx", core = "M0", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F072CB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F072R8", series = "STM32F0xx", core = "M0", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F072RB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F072V8", series = "STM32F0xx", core = "M0", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F072VB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "448", model = "STM32F078CB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "448", model = "STM32F078RB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "448", model = "STM32F078VB", series = "STM32F0xx", core = "M0", size = 131072, ram = 16384, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "442", model = "STM32F091CB", series = "STM32F0xx", core = "M0", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "442", model = "STM32F091CC", series = "STM32F0xx", core = "M0", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "442", model = "STM32F091RB", series = "STM32F0xx", core = "M0", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "442", model = "STM32F091RC", series = "STM32F0xx", core = "M0", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "442", model = "STM32F091VB", series = "STM32F0xx", core = "M0", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "442", model = "STM32F091VC", series = "STM32F0xx", core = "M0", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "442", model = "STM32F098CC", series = "STM32F0xx", core = "M0", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "442", model = "STM32F098RC", series = "STM32F0xx", core = "M0", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "442", model = "STM32F098VC", series = "STM32F0xx", core = "M0", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "420", model = "STM32F100C4", series = "STM32F1xx", core = "M3", size = 16384, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "420", model = "STM32F100C6", series = "STM32F1xx", core = "M3", size = 32768, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "420", model = "STM32F100C8", series = "STM32F1xx", core = "M3", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "420", model = "STM32F100CB", series = "STM32F1xx", core = "M3", size = 131072, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "420", model = "STM32F100R4", series = "STM32F1xx", core = "M3", size = 16384, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "420", model = "STM32F100R6", series = "STM32F1xx", core = "M3", size = 32768, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "420", model = "STM32F100R8", series = "STM32F1xx", core = "M3", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "420", model = "STM32F100RB", series = "STM32F1xx", core = "M3", size = 131072, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "428", model = "STM32F100RC", series = "STM32F1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "428", model = "STM32F100RD", series = "STM32F1xx", core = "M3", size = 393216, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "428", model = "STM32F100RE", series = "STM32F1xx", core = "M3", size = 524288, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "420", model = "STM32F100V8", series = "STM32F1xx", core = "M3", size = 65536, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "420", model = "STM32F100VB", series = "STM32F1xx", core = "M3", size = 131072, ram = 8192, flash_base = 0x08000000, page = 1024 },
+    { id = "428", model = "STM32F100VC", series = "STM32F1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "428", model = "STM32F100VD", series = "STM32F1xx", core = "M3", size = 393216, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "428", model = "STM32F100VE", series = "STM32F1xx", core = "M3", size = 524288, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "428", model = "STM32F100ZC", series = "STM32F1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "428", model = "STM32F100ZD", series = "STM32F1xx", core = "M3", size = 393216, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "428", model = "STM32F100ZE", series = "STM32F1xx", core = "M3", size = 524288, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "412", model = "STM32F101C4", series = "STM32F1xx", core = "M3", size = 16384, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F101C6", series = "STM32F1xx", core = "M3", size = 32768, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F101C8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F101CB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F101R4", series = "STM32F1xx", core = "M3", size = 16384, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F101R6", series = "STM32F1xx", core = "M3", size = 32768, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F101R8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F101RB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "414", model = "STM32F101RC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F101RD", series = "STM32F1xx", core = "M3", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F101RE", series = "STM32F1xx", core = "M3", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F101RF", series = "STM32F1xx", core = "M3", size = 786432, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F101RG", series = "STM32F1xx", core = "M3", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "412", model = "STM32F101T4", series = "STM32F1xx", core = "M3", size = 16384, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F101T6", series = "STM32F1xx", core = "M3", size = 32768, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F101T8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F101TB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F101V8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F101VB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "414", model = "STM32F101VC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F101VD", series = "STM32F1xx", core = "M3", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F101VE", series = "STM32F1xx", core = "M3", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F101VF", series = "STM32F1xx", core = "M3", size = 786432, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F101VG", series = "STM32F1xx", core = "M3", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F101ZC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F101ZD", series = "STM32F1xx", core = "M3", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F101ZE", series = "STM32F1xx", core = "M3", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F101ZF", series = "STM32F1xx", core = "M3", size = 786432, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F101ZG", series = "STM32F1xx", core = "M3", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "412", model = "STM32F102C4", series = "STM32F1xx", core = "M3", size = 16384, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F102C6", series = "STM32F1xx", core = "M3", size = 32768, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F102C8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F102CB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F102R4", series = "STM32F1xx", core = "M3", size = 16384, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F102R6", series = "STM32F1xx", core = "M3", size = 32768, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F102R8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F102RB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F103C4", series = "STM32F1xx", core = "M3", size = 16384, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F103C6", series = "STM32F1xx", core = "M3", size = 32768, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F103C8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F103CB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F103R4", series = "STM32F1xx", core = "M3", size = 16384, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F103R6", series = "STM32F1xx", core = "M3", size = 32768, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F103R8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F103RB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "414", model = "STM32F103RC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F103RD", series = "STM32F1xx", core = "M3", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F103RE", series = "STM32F1xx", core = "M3", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F103RF", series = "STM32F1xx", core = "M3", size = 786432, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F103RG", series = "STM32F1xx", core = "M3", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "412", model = "STM32F103T4", series = "STM32F1xx", core = "M3", size = 16384, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "412", model = "STM32F103T6", series = "STM32F1xx", core = "M3", size = 32768, ram = 10240, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F103T8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F103TB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F103V8", series = "STM32F1xx", core = "M3", size = 65536, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "410", model = "STM32F103VB", series = "STM32F1xx", core = "M3", size = 131072, ram = 20480, flash_base = 0x08000000, page = 1024 },
+    { id = "414", model = "STM32F103VC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F103VD", series = "STM32F1xx", core = "M3", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F103VE", series = "STM32F1xx", core = "M3", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F103VF", series = "STM32F1xx", core = "M3", size = 786432, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F103VG", series = "STM32F1xx", core = "M3", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F103ZC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F103ZD", series = "STM32F1xx", core = "M3", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "414", model = "STM32F103ZE", series = "STM32F1xx", core = "M3", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F103ZF", series = "STM32F1xx", core = "M3", size = 786432, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "430", model = "STM32F103ZG", series = "STM32F1xx", core = "M3", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F105R8", series = "STM32F1xx", core = "M3", size = 65536, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F105RB", series = "STM32F1xx", core = "M3", size = 131072, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F105RC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F105V8", series = "STM32F1xx", core = "M3", size = 65536, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F105VB", series = "STM32F1xx", core = "M3", size = 131072, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F105VC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F107RB", series = "STM32F1xx", core = "M3", size = 131072, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F107RC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F107VB", series = "STM32F1xx", core = "M3", size = 131072, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "418", model = "STM32F107VC", series = "STM32F1xx", core = "M3", size = 262144, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "411", model = "STM32F205RB", series = "STM32F2xx", core = "M3", size = 131072, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205RC", series = "STM32F2xx", core = "M3", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205RE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205RF", series = "STM32F2xx", core = "M3", size = 786432, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205RG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205VB", series = "STM32F2xx", core = "M3", size = 131072, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205VC", series = "STM32F2xx", core = "M3", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205VE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205VF", series = "STM32F2xx", core = "M3", size = 786432, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205VG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205ZC", series = "STM32F2xx", core = "M3", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205ZE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205ZF", series = "STM32F2xx", core = "M3", size = 786432, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F205ZG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207IC", series = "STM32F2xx", core = "M3", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207IE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207IF", series = "STM32F2xx", core = "M3", size = 786432, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207IG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207VC", series = "STM32F2xx", core = "M3", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207VE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207VF", series = "STM32F2xx", core = "M3", size = 786432, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207VG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207ZC", series = "STM32F2xx", core = "M3", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207ZE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207ZF", series = "STM32F2xx", core = "M3", size = 786432, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F207ZG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F215RE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F215RG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F215VE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F215VG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F215ZE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F215ZG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F217IE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F217IG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F217VE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F217VG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F217ZE", series = "STM32F2xx", core = "M3", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "411", model = "STM32F217ZG", series = "STM32F2xx", core = "M3", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "439", model = "STM32F301C6", series = "STM32F3xx", core = "M4", size = 32768, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F301C8", series = "STM32F3xx", core = "M4", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F301K6", series = "STM32F3xx", core = "M4", size = 32768, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F301K8", series = "STM32F3xx", core = "M4", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F301R6", series = "STM32F3xx", core = "M4", size = 32768, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F301R8", series = "STM32F3xx", core = "M4", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F302C6", series = "STM32F3xx", core = "M4", size = 32768, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F302C8", series = "STM32F3xx", core = "M4", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F302CB", series = "STM32F3xx", core = "M4", size = 131072, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F302CC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F302K6", series = "STM32F3xx", core = "M4", size = 32768, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F302K8", series = "STM32F3xx", core = "M4", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F302R6", series = "STM32F3xx", core = "M4", size = 32768, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F302R8", series = "STM32F3xx", core = "M4", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F302RB", series = "STM32F3xx", core = "M4", size = 131072, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F302RC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F302RD", series = "STM32F3xx", core = "M4", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F302RE", series = "STM32F3xx", core = "M4", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F302VB", series = "STM32F3xx", core = "M4", size = 131072, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F302VC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F302VD", series = "STM32F3xx", core = "M4", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F302VE", series = "STM32F3xx", core = "M4", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F302ZD", series = "STM32F3xx", core = "M4", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F302ZE", series = "STM32F3xx", core = "M4", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F303C6", series = "STM32F3xx", core = "M4", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F303C8", series = "STM32F3xx", core = "M4", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F303CB", series = "STM32F3xx", core = "M4", size = 131072, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F303CC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F303K6", series = "STM32F3xx", core = "M4", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F303K8", series = "STM32F3xx", core = "M4", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F303R6", series = "STM32F3xx", core = "M4", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F303R8", series = "STM32F3xx", core = "M4", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F303RB", series = "STM32F3xx", core = "M4", size = 131072, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F303RC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F303RD", series = "STM32F3xx", core = "M4", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F303RE", series = "STM32F3xx", core = "M4", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F303VB", series = "STM32F3xx", core = "M4", size = 131072, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F303VC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F303VD", series = "STM32F3xx", core = "M4", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F303VE", series = "STM32F3xx", core = "M4", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F303ZD", series = "STM32F3xx", core = "M4", size = 393216, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F303ZE", series = "STM32F3xx", core = "M4", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F318C8", series = "STM32F3xx", core = "M4", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "439", model = "STM32F318K8", series = "STM32F3xx", core = "M4", size = 65536, ram = 16384, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F328C8", series = "STM32F3xx", core = "M4", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F334C4", series = "STM32F3xx", core = "M4", size = 16384, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F334C6", series = "STM32F3xx", core = "M4", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F334C8", series = "STM32F3xx", core = "M4", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F334K4", series = "STM32F3xx", core = "M4", size = 16384, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F334K6", series = "STM32F3xx", core = "M4", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F334K8", series = "STM32F3xx", core = "M4", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F334R6", series = "STM32F3xx", core = "M4", size = 32768, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "438", model = "STM32F334R8", series = "STM32F3xx", core = "M4", size = 65536, ram = 12288, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F358CC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F358RC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "422", model = "STM32F358VC", series = "STM32F3xx", core = "M4", size = 262144, ram = 40960, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373C8", series = "STM32F3xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373CB", series = "STM32F3xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373CC", series = "STM32F3xx", core = "M4", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373R8", series = "STM32F3xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373RB", series = "STM32F3xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373RC", series = "STM32F3xx", core = "M4", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373V8", series = "STM32F3xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373VB", series = "STM32F3xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F373VC", series = "STM32F3xx", core = "M4", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F378CC", series = "STM32F3xx", core = "M4", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F378RC", series = "STM32F3xx", core = "M4", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "432", model = "STM32F378VC", series = "STM32F3xx", core = "M4", size = 262144, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "446", model = "STM32F398VE", series = "STM32F3xx", core = "M4", size = 524288, ram = 65536, flash_base = 0x08000000, page = 2048 },
+    { id = "423", model = "STM32F401CB", series = "STM32F4xx", core = "M4", size = 131072, ram = 65536, flash_base = 0x08000000, page = 16384 },
+    { id = "423", model = "STM32F401CC", series = "STM32F4xx", core = "M4", size = 262144, ram = 65536, flash_base = 0x08000000, page = 16384 },
+    { id = "433", model = "STM32F401CD", series = "STM32F4xx", core = "M4", size = 393216, ram = 98304, flash_base = 0x08000000, page = 16384 },
+    { id = "433", model = "STM32F401CE", series = "STM32F4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 16384 },
+    { id = "423", model = "STM32F401RB", series = "STM32F4xx", core = "M4", size = 131072, ram = 65536, flash_base = 0x08000000, page = 16384 },
+    { id = "423", model = "STM32F401RC", series = "STM32F4xx", core = "M4", size = 262144, ram = 65536, flash_base = 0x08000000, page = 16384 },
+    { id = "433", model = "STM32F401RD", series = "STM32F4xx", core = "M4", size = 393216, ram = 98304, flash_base = 0x08000000, page = 16384 },
+    { id = "433", model = "STM32F401RE", series = "STM32F4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 16384 },
+    { id = "423", model = "STM32F401VB", series = "STM32F4xx", core = "M4", size = 131072, ram = 65536, flash_base = 0x08000000, page = 16384 },
+    { id = "423", model = "STM32F401VC", series = "STM32F4xx", core = "M4", size = 262144, ram = 65536, flash_base = 0x08000000, page = 16384 },
+    { id = "433", model = "STM32F401VD", series = "STM32F4xx", core = "M4", size = 393216, ram = 98304, flash_base = 0x08000000, page = 16384 },
+    { id = "433", model = "STM32F401VE", series = "STM32F4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F405OE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F405OG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F405RG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F405VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F405ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F407IE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F407IG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F407VE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F407VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F407ZE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F407ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "458", model = "STM32F410C8", series = "STM32F4xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 16384 },
+    { id = "458", model = "STM32F410CB", series = "STM32F4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 16384 },
+    { id = "458", model = "STM32F410R8", series = "STM32F4xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 16384 },
+    { id = "458", model = "STM32F410RB", series = "STM32F4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 16384 },
+    { id = "458", model = "STM32F410T8", series = "STM32F4xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 16384 },
+    { id = "458", model = "STM32F410TB", series = "STM32F4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 16384 },
+    { id = "431", model = "STM32F411CC", series = "STM32F4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "431", model = "STM32F411CE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "431", model = "STM32F411RC", series = "STM32F4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "431", model = "STM32F411RE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "431", model = "STM32F411VC", series = "STM32F4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "431", model = "STM32F411VE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "441", model = "STM32F412CE", series = "STM32F4xx", core = "M4", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "441", model = "STM32F412CG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "441", model = "STM32F412RE", series = "STM32F4xx", core = "M4", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "441", model = "STM32F412RG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "441", model = "STM32F412VE", series = "STM32F4xx", core = "M4", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "441", model = "STM32F412VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "441", model = "STM32F412ZE", series = "STM32F4xx", core = "M4", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "441", model = "STM32F412ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413CG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413CH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413MG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413MH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413RG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413RH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413VH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F413ZH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F415OG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F415RG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F415VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F415ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F417IE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F417IG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F417VE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F417VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F417ZE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "413", model = "STM32F417ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F423CH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F423MH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F423RH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F423VH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "463", model = "STM32F423ZH", series = "STM32F4xx", core = "M4", size = 1572864, ram = 327680, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F427AG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F427AI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F427IG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F427II", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F427VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F427VI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F427ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F427ZI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429AG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429AI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429BE", series = "STM32F4xx", core = "M4", size = 524288, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429BG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429BI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429IE", series = "STM32F4xx", core = "M4", size = 524288, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429IG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429II", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429NE", series = "STM32F4xx", core = "M4", size = 524288, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429NG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429NI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429VE", series = "STM32F4xx", core = "M4", size = 524288, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429VI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429ZE", series = "STM32F4xx", core = "M4", size = 524288, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F429ZI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F437AI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F437IG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F437II", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F437VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F437VI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F437ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F437ZI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439AI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439BG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439BI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439IG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439II", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439NG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439NI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439VI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "419", model = "STM32F439ZI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 196608, flash_base = 0x08000000, page = 16384 },
+    { id = "421", model = "STM32F446MC", series = "STM32F4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "421", model = "STM32F446ME", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "421", model = "STM32F446RC", series = "STM32F4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "421", model = "STM32F446RE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "421", model = "STM32F446VC", series = "STM32F4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "421", model = "STM32F446VE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "421", model = "STM32F446ZC", series = "STM32F4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "421", model = "STM32F446ZE", series = "STM32F4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469AE", series = "STM32F4xx", core = "M4", size = 524288, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469AG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469AI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469BE", series = "STM32F4xx", core = "M4", size = 524288, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469BG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469BI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469IE", series = "STM32F4xx", core = "M4", size = 524288, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469IG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469II", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469NE", series = "STM32F4xx", core = "M4", size = 524288, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469NG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469NI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469VE", series = "STM32F4xx", core = "M4", size = 524288, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469VI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469ZE", series = "STM32F4xx", core = "M4", size = 524288, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F469ZI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479AG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479AI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479BG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479BI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479IG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479II", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479NG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479NI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479VG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479VI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479ZG", series = "STM32F4xx", core = "M4", size = 1048576, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "434", model = "STM32F479ZI", series = "STM32F4xx", core = "M4", size = 2097152, ram = 393216, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F722IC", series = "STM32F7xx", core = "M7", size = 262144, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F722IE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F722RC", series = "STM32F7xx", core = "M7", size = 262144, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F722RE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F722VC", series = "STM32F7xx", core = "M7", size = 262144, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F722VE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F722ZC", series = "STM32F7xx", core = "M7", size = 262144, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F722ZE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F723IC", series = "STM32F7xx", core = "M7", size = 262144, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F723IE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F723VC", series = "STM32F7xx", core = "M7", size = 262144, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F723VE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F723ZC", series = "STM32F7xx", core = "M7", size = 262144, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F723ZE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F730I8", series = "STM32F7xx", core = "M7", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 16384, id_source = "inferred" },
+    { id = "452", model = "STM32F730R8", series = "STM32F7xx", core = "M7", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 16384, id_source = "inferred" },
+    { id = "452", model = "STM32F730V8", series = "STM32F7xx", core = "M7", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 16384, id_source = "inferred" },
+    { id = "452", model = "STM32F730Z8", series = "STM32F7xx", core = "M7", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 16384, id_source = "inferred" },
+    { id = "452", model = "STM32F732IE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F732RE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F732VE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F732ZE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F733IE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F733VE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "452", model = "STM32F733ZE", series = "STM32F7xx", core = "M7", size = 524288, ram = 262144, flash_base = 0x08000000, page = 16384 },
+    { id = "449", model = "STM32F745IE", series = "STM32F7xx", core = "M7", size = 524288, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F745IG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F745VE", series = "STM32F7xx", core = "M7", size = 524288, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F745VG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F745ZE", series = "STM32F7xx", core = "M7", size = 524288, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F745ZG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746BE", series = "STM32F7xx", core = "M7", size = 524288, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746BG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746IE", series = "STM32F7xx", core = "M7", size = 524288, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746IG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746NE", series = "STM32F7xx", core = "M7", size = 524288, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746NG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746VE", series = "STM32F7xx", core = "M7", size = 524288, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746VG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746ZE", series = "STM32F7xx", core = "M7", size = 524288, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F746ZG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F750N8", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768, id_source = "inferred" },
+    { id = "449", model = "STM32F750V8", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768, id_source = "inferred" },
+    { id = "449", model = "STM32F750Z8", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768, id_source = "inferred" },
+    { id = "449", model = "STM32F756BG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F756IG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F756NG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F756VG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "449", model = "STM32F756ZG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765BG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765BI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765IG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765II", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765NG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765NI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765VG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765VI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765ZG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F765ZI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767BG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767BI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767IG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767II", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767NG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767NI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767VG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767VI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767ZG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F767ZI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F768AI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768, id_source = "inferred" },
+    { id = "451", model = "STM32F769AG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F769AI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F769BG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F769BI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F769IG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F769II", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F769NG", series = "STM32F7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F769NI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F777BI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F777II", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F777NI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F777VI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F777ZI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F778AI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768, id_source = "inferred" },
+    { id = "451", model = "STM32F779AI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F779BI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F779II", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "451", model = "STM32F779NI", series = "STM32F7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 32768 },
+    { id = "466", model = "STM32G030C6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G030C8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G030F6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G030J6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G030K6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G030K8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031C4", series = "STM32G0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031C6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031C8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031F4", series = "STM32G0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031F6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031F8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031G4", series = "STM32G0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031G6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031G8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031J4", series = "STM32G0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031J6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031K4", series = "STM32G0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031K6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031K8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G031Y8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041C6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041C8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041F6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041F8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041G6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041G8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041J6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041K6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041K8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "466", model = "STM32G041Y8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G050C6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G050C8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G050F6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G050K6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G050K8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G051C6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G051C8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G051F6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G051F8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G051G6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G051G8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G051K6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G051K8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G061C6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G061C8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G061F6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G061F8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G061G6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G061G8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G061K6", series = "STM32G0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "456", model = "STM32G061K8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G070CB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G070KB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G070RB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071C8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071CB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071EB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071G8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071GB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071K8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071KB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071R8", series = "STM32G0xx", core = "M0+", size = 65536, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G071RB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G081CB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G081EB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G081GB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G081KB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "460", model = "STM32G081RB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 36864, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B0CE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B0KE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B0RE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B0VE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1CB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1CC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1CE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1KB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1KC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1KE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1MB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1MC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1ME", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1NE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1RB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1RC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1RE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1VB", series = "STM32G0xx", core = "M0+", size = 131072, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1VC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0B1VE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1CC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1CE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1KC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1KE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1MC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1ME", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1NE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1RC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1RE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1VC", series = "STM32G0xx", core = "M0+", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "467", model = "STM32G0C1VE", series = "STM32G0xx", core = "M0+", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G411C6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411C8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411CB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411CC", series = "STM32G4xx", core = "M4", size = 262144, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411K6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411K8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411KB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411M6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411M8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411MB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411MC", series = "STM32G4xx", core = "M4", size = 262144, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411R6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411R8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411RB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G411RC", series = "STM32G4xx", core = "M4", size = 262144, ram = 22528, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "469", model = "STM32G414CB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "469", model = "STM32G414CC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "469", model = "STM32G414MB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "469", model = "STM32G414MC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "469", model = "STM32G414RB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "469", model = "STM32G414RC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "469", model = "STM32G414VB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "469", model = "STM32G414VC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048, id_source = "inferred" },
+    { id = "468", model = "STM32G431C6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431C8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431CB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431K6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431K8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431KB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431M6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431M8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431MB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431R6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431R8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431RB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431V6", series = "STM32G4xx", core = "M4", size = 32768, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431V8", series = "STM32G4xx", core = "M4", size = 65536, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G431VB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G441CB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G441KB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G441MB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G441RB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "468", model = "STM32G441VB", series = "STM32G4xx", core = "M4", size = 131072, ram = 22528, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471CC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471CE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471MC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471ME", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471QC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471QE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471RC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471RE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471VC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G471VE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473CB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473CC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473CE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473MB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473MC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473ME", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473PB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473PC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473PE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473QB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473QC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473QE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473RB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473RC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473RE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473VB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473VC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G473VE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474CB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474CC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474CE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474MB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474MC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474ME", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474PB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474PC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474PE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474QB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474QC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474QE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474RB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474RC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474RE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474VB", series = "STM32G4xx", core = "M4", size = 131072, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474VC", series = "STM32G4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G474VE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G483CE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G483ME", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G483PE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G483QE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G483RE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G483VE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G484CE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G484ME", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G484PE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G484QE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G484RE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "469", model = "STM32G484VE", series = "STM32G4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491CC", series = "STM32G4xx", core = "M4", size = 262144, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491CE", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491KC", series = "STM32G4xx", core = "M4", size = 262144, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491KE", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491MC", series = "STM32G4xx", core = "M4", size = 262144, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491ME", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491RC", series = "STM32G4xx", core = "M4", size = 262144, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491RE", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491VC", series = "STM32G4xx", core = "M4", size = 262144, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G491VE", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G4A1CE", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G4A1KE", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G4A1ME", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G4A1RE", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "479", model = "STM32G4A1VE", series = "STM32G4xx", core = "M4", size = 524288, ram = 114688, flash_base = 0x08000000, page = 2048 },
+    { id = "483", model = "STM32H723VE", series = "STM32H7xx", core = "M7", size = 524288, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H723VG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H723ZE", series = "STM32H7xx", core = "M7", size = 524288, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H723ZG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725AE", series = "STM32H7xx", core = "M7", size = 524288, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725AG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725IE", series = "STM32H7xx", core = "M7", size = 524288, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725IG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725RE", series = "STM32H7xx", core = "M7", size = 524288, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725RG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725VE", series = "STM32H7xx", core = "M7", size = 524288, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725VG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725ZE", series = "STM32H7xx", core = "M7", size = 524288, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H725ZG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H730AB", series = "STM32H7xx", core = "M7", size = 131072, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H730IB", series = "STM32H7xx", core = "M7", size = 131072, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H730VB", series = "STM32H7xx", core = "M7", size = 131072, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H730ZB", series = "STM32H7xx", core = "M7", size = 131072, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H733VG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H733ZG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072 },
+    { id = "483", model = "STM32H735AG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072, id_source = "inferred" },
+    { id = "483", model = "STM32H735IG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072, id_source = "inferred" },
+    { id = "483", model = "STM32H735RG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072, id_source = "inferred" },
+    { id = "483", model = "STM32H735VG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072, id_source = "inferred" },
+    { id = "483", model = "STM32H735ZG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 131072, flash_base = 0x08000000, page = 131072, id_source = "inferred" },
+    { id = "450", model = "STM32H742AG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742AI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742BG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742BI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742IG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742VG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742VI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742XG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742XI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742ZG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H742ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743AG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743AI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743BG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743BI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743IG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743VG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743VI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743XG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743XI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743ZG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H743ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H745BG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H745BI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H745IG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H745II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H745XG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H745XI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H745ZG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H745ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747AG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747AI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747BG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747BI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747IG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747XG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747XI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H747ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H750IB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H750VB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H750XB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H750ZB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H753AI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H753BI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H753II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H753VI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H753XI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H753ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H755BI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H755II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H755XI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H755ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H757AI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H757BI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H757II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H757XI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "450", model = "STM32H757ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 131072 },
+    { id = "480", model = "STM32H7A3AG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3AI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3IG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3LG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3LI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3NG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3NI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3QI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3RG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3RI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3VG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3VI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3ZG", series = "STM32H7xx", core = "M7", size = 1048576, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7A3ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B0AB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B0IB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B0RB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B0VB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B0ZB", series = "STM32H7xx", core = "M7", size = 131072, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B3AI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B3II", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B3LI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B3NI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B3QI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B3RI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B3VI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "480", model = "STM32H7B3ZI", series = "STM32H7xx", core = "M7", size = 2097152, ram = 524288, flash_base = 0x08000000, page = 8192 },
+    { id = "457", model = "STM32L010C6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128, id_source = "inferred" },
+    { id = "457", model = "STM32L010F4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128, id_source = "inferred" },
+    { id = "457", model = "STM32L010K4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128, id_source = "inferred" },
+    { id = "457", model = "STM32L010K8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128, id_source = "inferred" },
+    { id = "457", model = "STM32L010R8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128, id_source = "inferred" },
+    { id = "457", model = "STM32L010RB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128, id_source = "inferred" },
+    { id = "457", model = "STM32L011D3", series = "STM32L0xx", core = "M0+", size = 8192, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011D4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011E3", series = "STM32L0xx", core = "M0+", size = 8192, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011E4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011F3", series = "STM32L0xx", core = "M0+", size = 8192, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011F4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011G3", series = "STM32L0xx", core = "M0+", size = 8192, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011G4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011K3", series = "STM32L0xx", core = "M0+", size = 8192, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L011K4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L021D4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L021F4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L021G4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "457", model = "STM32L021K4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 2048, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031C4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031C6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031E4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031E6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031F4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031F6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031G4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031G6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031K4", series = "STM32L0xx", core = "M0+", size = 16384, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L031K6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L041C6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L041E6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L041F6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L041G6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "425", model = "STM32L041K6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L051C6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L051C8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L051K6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L051K8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L051R6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L051R8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L051T6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L051T8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L052C6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L052C8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L052K6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L052K8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L052R6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L052R8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L052T6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L052T8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L053C6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L053C8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L053R6", series = "STM32L0xx", core = "M0+", size = 32768, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L053R8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L062C8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L062K8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L063C8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "417", model = "STM32L063R8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 8192, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071C8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071CB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071CZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071K8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071KB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071KZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071RB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071RZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071V8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071VB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L071VZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072CB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072CZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072KB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072KZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072RB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072RZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072V8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072VB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L072VZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L073CB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L073CZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L073RB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L073RZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L073V8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L073VB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L073VZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L081CB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L081CZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L081KZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L082CZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L082KB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L082KZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L083CB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L083CZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L083RB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L083RZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L083V8", series = "STM32L0xx", core = "M0+", size = 65536, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L083VB", series = "STM32L0xx", core = "M0+", size = 131072, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "447", model = "STM32L083VZ", series = "STM32L0xx", core = "M0+", size = 196608, ram = 20480, flash_base = 0x08000000, page = 128 },
+    { id = "416", model = "STM32L100C6", series = "STM32L1xx", core = "M3", size = 32768, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L100R8", series = "STM32L1xx", core = "M3", size = 65536, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L100RB", series = "STM32L1xx", core = "M3", size = 131072, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L100RC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L151C6", series = "STM32L1xx", core = "M3", size = 32768, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L151C8", series = "STM32L1xx", core = "M3", size = 65536, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L151CB", series = "STM32L1xx", core = "M3", size = 131072, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L151CC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L151QC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L151QD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L151QE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L151R6", series = "STM32L1xx", core = "M3", size = 32768, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L151R8", series = "STM32L1xx", core = "M3", size = 65536, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L151RB", series = "STM32L1xx", core = "M3", size = 131072, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L151RC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L151RD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L151RE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L151UC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L151V8", series = "STM32L1xx", core = "M3", size = 65536, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L151VB", series = "STM32L1xx", core = "M3", size = 131072, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L151VC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L151VD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L151VE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L151ZC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L151ZD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L151ZE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L152C6", series = "STM32L1xx", core = "M3", size = 32768, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L152C8", series = "STM32L1xx", core = "M3", size = 65536, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L152CB", series = "STM32L1xx", core = "M3", size = 131072, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L152CC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L152QC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L152QD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L152QE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L152R6", series = "STM32L1xx", core = "M3", size = 32768, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L152R8", series = "STM32L1xx", core = "M3", size = 65536, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L152RB", series = "STM32L1xx", core = "M3", size = 131072, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L152RC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L152RD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L152RE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L152UC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L152V8", series = "STM32L1xx", core = "M3", size = 65536, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "416", model = "STM32L152VB", series = "STM32L1xx", core = "M3", size = 131072, ram = 16384, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L152VC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L152VD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L152VE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L152ZC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L152ZD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L152ZE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L162QC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L162QD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L162RC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L162RD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L162RE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L162VC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L162VD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L162VE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "427", model = "STM32L162ZC", series = "STM32L1xx", core = "M3", size = 262144, ram = 32768, flash_base = 0x08000000, page = 256 },
+    { id = "436", model = "STM32L162ZD", series = "STM32L1xx", core = "M3", size = 393216, ram = 49152, flash_base = 0x08000000, page = 256 },
+    { id = "437", model = "STM32L162ZE", series = "STM32L1xx", core = "M3", size = 524288, ram = 81920, flash_base = 0x08000000, page = 256 },
+    { id = "464", model = "STM32L412C8", series = "STM32L4xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L412CB", series = "STM32L4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L412K8", series = "STM32L4xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L412KB", series = "STM32L4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L412R8", series = "STM32L4xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L412RB", series = "STM32L4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L412T8", series = "STM32L4xx", core = "M4", size = 65536, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L412TB", series = "STM32L4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L422CB", series = "STM32L4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L422KB", series = "STM32L4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L422RB", series = "STM32L4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "464", model = "STM32L422TB", series = "STM32L4xx", core = "M4", size = 131072, ram = 32768, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L431CB", series = "STM32L4xx", core = "M4", size = 131072, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L431CC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L431KB", series = "STM32L4xx", core = "M4", size = 131072, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L431KC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L431RB", series = "STM32L4xx", core = "M4", size = 131072, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L431RC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L431VC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L432KB", series = "STM32L4xx", core = "M4", size = 131072, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L432KC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L433CB", series = "STM32L4xx", core = "M4", size = 131072, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L433CC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L433RB", series = "STM32L4xx", core = "M4", size = 131072, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L433RC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L433VC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L442KC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L443CC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L443RC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "435", model = "STM32L443VC", series = "STM32L4xx", core = "M4", size = 262144, ram = 49152, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L451CC", series = "STM32L4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L451CE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L451RC", series = "STM32L4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L451RE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L451VC", series = "STM32L4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L451VE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L452CC", series = "STM32L4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L452CE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L452RC", series = "STM32L4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L452RE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L452VC", series = "STM32L4xx", core = "M4", size = 262144, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L452VE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L462CE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L462RE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "462", model = "STM32L462VE", series = "STM32L4xx", core = "M4", size = 524288, ram = 131072, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L471QE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L471QG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L471RE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L471RG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L471VE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L471VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L471ZE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L471ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L475RC", series = "STM32L4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L475RE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L475RG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L475VC", series = "STM32L4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L475VE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L475VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476JE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476JG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476ME", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476MG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476QE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476QG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476RC", series = "STM32L4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476RE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476RG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476VC", series = "STM32L4xx", core = "M4", size = 262144, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476VE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476ZE", series = "STM32L4xx", core = "M4", size = 524288, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L476ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L486JG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L486QG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L486RG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L486VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "415", model = "STM32L486ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 98304, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496AE", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496AG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496QE", series = "STM32L4xx", core = "M4", size = 524288, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496QG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496RE", series = "STM32L4xx", core = "M4", size = 524288, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496RG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496VE", series = "STM32L4xx", core = "M4", size = 524288, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496WG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496ZE", series = "STM32L4xx", core = "M4", size = 524288, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L496ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L4A6AG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L4A6QG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L4A6RG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L4A6VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "461", model = "STM32L4A6ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 262144, flash_base = 0x08000000, page = 2048 },
+    { id = "471", model = "STM32L4P5AE", series = "STM32L4xx", core = "M4", size = 524288, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5AG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5CE", series = "STM32L4xx", core = "M4", size = 524288, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5CG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5QE", series = "STM32L4xx", core = "M4", size = 524288, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5QG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5RE", series = "STM32L4xx", core = "M4", size = 524288, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5RG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5VE", series = "STM32L4xx", core = "M4", size = 524288, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5ZE", series = "STM32L4xx", core = "M4", size = 524288, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4P5ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4Q5AG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4Q5CG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4Q5QG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4Q5RG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4Q5VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "471", model = "STM32L4Q5ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 327680, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R5AG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R5AI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R5QG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R5QI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R5VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R5VI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R5ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R5ZI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R7AI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R7VI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R7ZI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R9AG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R9AI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R9VG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R9VI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R9ZG", series = "STM32L4xx", core = "M4", size = 1048576, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4R9ZI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S5AI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S5QI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S5VI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S5ZI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S7AI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S7VI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S7ZI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S9AI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S9VI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+    { id = "470", model = "STM32L4S9ZI", series = "STM32L4xx", core = "M4", size = 2097152, ram = 655360, flash_base = 0x08000000, page = 4096 },
+]
 
-[vendors.SiliconLabs]
-chips = []
+# ---------------------------------------------------------------------------
+# Raspberry Pi
+#
+# One entry per base part number, as with ST: the package and the silicon
+# revision are not part of the identity a programmer cares about. RP2350A and
+# RP2350B differ only in package and pin count.
+#
+# Neither has internal user flash, so size is zero and the reader reports the
+# capacity of the external QSPI device it finds behind the XIP window.
+# ---------------------------------------------------------------------------
 
-[vendors.Synwit]
-chips = []
+[vendors.RaspberryPi]
+chips = [
+    { id = "2927", model = "RP2040", series = "RP2040", core = "M0+", size = 0, ram = 270336, flash_base = 0x10000000, external_flash = true },
+    { id = "4927", model = "RP2350", series = "RP2350", core = "M33", size = 0, ram = 532480, flash_base = 0x10000000, external_flash = true },
+]

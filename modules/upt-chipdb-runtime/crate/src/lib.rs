@@ -362,6 +362,58 @@ impl Chiplib {
             })
     }
 
+    /// Every chip that shares one identification string.
+    ///
+    /// Entries are ordered by id, so everything carrying the same id sits
+    /// together. One is found by binary search and the neighbouring equal ids
+    /// are collected around it.
+    ///
+    /// This is what a debug-port identification needs: a device id names a
+    /// density class rather than a single part, and the caller has to offer the
+    /// choice.
+    pub fn find_all_by_id(&self, id_str: &str) -> Vec<ChipInfo> {
+        let mut key = [0u8; MAX_ID_LEN];
+        let src = id_str.as_bytes();
+        let len = src.len().min(MAX_ID_LEN);
+        key[..len].copy_from_slice(&src[..len]);
+
+        let Ok(found) = self.entries.binary_search_by(|e| e.id.cmp(&key)) else {
+            return Vec::new();
+        };
+
+        let mut first = found;
+        while first > 0 && self.entries[first - 1].id == key {
+            first -= 1;
+        }
+        let mut last = found;
+        while last + 1 < self.entries.len() && self.entries[last + 1].id == key {
+            last += 1;
+        }
+
+        (first..=last)
+            .map(|idx| {
+                let entry = &self.entries[idx];
+                let data_slice =
+                    &self.data[entry.data_offset as usize..][..entry.data_len as usize];
+                let attrs = Self::parse_data_attrs(data_slice);
+                let vendor = attrs.get("vendor").cloned().unwrap_or_default();
+                let model = attrs.get("model").cloned().unwrap_or_default();
+                let protocol = attrs.get("protocol").cloned().unwrap_or_default();
+                let size = attrs.get("size").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let page = attrs.get("page").and_then(|v| v.parse().ok()).unwrap_or(0);
+                ChipInfo {
+                    id: id_str.to_string(),
+                    vendor,
+                    model,
+                    protocol,
+                    size,
+                    page,
+                    attrs,
+                }
+            })
+            .collect()
+    }
+
     /// Look up a chip by its database coordinates (manual selection path for
     /// I2C / Microwire / EEPROM chips that have no JEDEC ID).
     pub fn find_by_model(&self, protocol: &str, vendor: &str, model: &str) -> Option<ChipInfo> {
@@ -947,6 +999,89 @@ mod tests {
             return PathBuf::from(dir);
         }
         PathBuf::from("../../")
+    }
+
+    #[test]
+    fn find_all_by_id_returns_every_part_sharing_an_id() {
+        let bin_path = uniprog_root().join("chiplib.bin");
+        let bin_path = bin_path.to_str().expect("path must be UTF-8");
+        let lib = Chiplib::load_bin(bin_path).expect("load compiled chiplib.bin");
+
+        // A debug device id names a density class rather than one part, so
+        // several models share it and the caller has to offer the choice.
+        let all = lib.find_all_by_id("410");
+        assert!(
+            all.len() > 1,
+            "expected several parts under one device id, got {}",
+            all.len()
+        );
+        assert!(all.iter().all(|chip| chip.protocol == "SWD"));
+        assert!(all.iter().any(|chip| chip.model == "STM32F103C8"));
+
+        // An unknown id yields nothing rather than a placeholder.
+        assert!(lib.find_all_by_id("ZZZZZZ").is_empty());
+    }
+
+    #[test]
+    fn the_database_exposes_the_debug_protocol_to_the_picker() {
+        let bin_path = uniprog_root().join("chiplib.bin");
+        let bin_path = bin_path.to_str().expect("path must be UTF-8");
+        let lib = Chiplib::load_bin(bin_path).expect("load compiled chiplib.bin");
+
+        // The picker offers whatever this returns, so a protocol missing here is
+        // a protocol the user cannot choose no matter what is in the data.
+        let protocols = lib.list_protocols();
+        assert!(
+            protocols.iter().any(|name| name == "SWD"),
+            "the debug protocol must be offered by the picker, got {protocols:?}"
+        );
+
+        // And the levels below it have to be populated, or choosing the type
+        // leads nowhere.
+        let vendors = lib.list_vendors("SWD");
+        assert!(
+            vendors.iter().any(|name| name == "ST"),
+            "the debug protocol must list its vendors, got {vendors:?}"
+        );
+        assert!(
+            vendors.iter().any(|name| name == "RaspberryPi"),
+            "the debug protocol must list Raspberry Pi, got {vendors:?}"
+        );
+
+        let models = lib.list_models("SWD", "RaspberryPi");
+        assert!(
+            models.iter().any(|name| name == "RP2350"),
+            "Raspberry Pi must list the parts, got {models:?}"
+        );
+    }
+
+    #[test]
+    fn identified_debug_parts_are_present_under_the_ids_the_hardware_reports() {
+        let bin_path = uniprog_root().join("chiplib.bin");
+        let bin_path = bin_path.to_str().expect("path must be UTF-8");
+        let lib = Chiplib::load_bin(bin_path).expect("load compiled chiplib.bin");
+
+        // These are the values the identification register produces after its
+        // mask is applied, so a part reachable over its debug port has to appear
+        // under exactly these strings or it can never be matched.
+        //
+        // 0x4927 is the RP2350: part 0x0004, manufacturer 0x493, packed as
+        // (part << 12) | (manufacturer << 1) | 1 and masked to 28 bits.
+        let rp2350 = lib.find_all_by_id("4927");
+        assert!(
+            rp2350.iter().any(|chip| chip.model == "RP2350"),
+            "RP2350 must be reachable under the id the hardware reports"
+        );
+        assert!(rp2350.iter().all(|chip| chip.protocol == "SWD"));
+
+        let rp2040 = lib.find_all_by_id("2927");
+        assert!(rp2040.iter().any(|chip| chip.model == "RP2040"));
+
+        // The ST parts report the low twelve bits of their debug block.
+        let stm32f103 = lib.find_all_by_id("410");
+        assert!(stm32f103
+            .iter()
+            .any(|chip| chip.model.starts_with("STM32F103")));
     }
 
     #[test]
