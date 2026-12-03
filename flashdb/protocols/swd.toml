@@ -3,10 +3,9 @@
 # reference data, not build input. They are NOT compiled into chiplib.bin:
 # tools/compile-chipdb.mjs reads nothing but [vendors].<vendor>.chips, and no
 # runtime code reads these three sections. Editing them changes nothing at
-# run time. They are kept because the values are sourced from OpenOCD's flash
-# drivers, ST's AN2606 and the CMSIS device packs, and a debug-side reader will
-# need them. Enabling them means teaching tools/compile-chipdb.mjs to emit the
-# data and giving the runtime a consumer for it.
+# run time. They are kept because a debug-side reader will need them: enabling
+# them means teaching tools/compile-chipdb.mjs to emit the data and giving the
+# runtime a consumer for it.
 # ---------------------------------------------------------------------------
 
 protocol = "SWD"
