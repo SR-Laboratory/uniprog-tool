@@ -1600,6 +1600,17 @@ fn parked_external_flash(family: &str) -> String {
     )
 }
 
+/// A page size that arrived from the caller, or why it cannot be used.
+///
+/// The chunked debug operations step by this, so a zero would loop forever
+/// rather than fail.
+fn checked_page_size(page_size: usize) -> Result<usize, String> {
+    if page_size == 0 {
+        return Err("页大小必须大于 0".to_string());
+    }
+    Ok(page_size)
+}
+
 /// A read length that arrived from the caller, or why it cannot be served.
 ///
 /// Both the bulk read and the memory read take a length straight from IPC and
@@ -1679,16 +1690,27 @@ async fn swd_flash_erase(
         // Both operations on an internal flash go through the sidecar, so the
         // erase and the write that follows it share one implementation and can
         // be checked together.
-        let erased = router
-            .swd_erase_internal(
-                &selection.adapter,
-                &selection.device_id,
-                address,
-                length,
-                page_size,
-            )
-            .map_err(|error| format!("擦除失败: {error}"))?;
-        return Ok(format!("已擦除 {erased} 字节，从 0x{address:08X} 起"));
+        //
+        // One page per request: the sidecar answers a request and cannot stream
+        // progress from inside one, so a single call over the whole range leaves
+        // the caller with nothing to report until it is over.
+        let page = checked_page_size(page_size)?;
+        let mut done = 0usize;
+        while done < length {
+            let take = page.min(length - done);
+            router
+                .swd_erase_internal(
+                    &selection.adapter,
+                    &selection.device_id,
+                    address + done as u32,
+                    take,
+                    page,
+                )
+                .map_err(|error| format!("擦除失败: {error}"))?;
+            done += take;
+            ui.emit(UiEvent::progress("erase", done as u64, length as u64));
+        }
+        return Ok(format!("已擦除 {length} 字节，从 0x{address:08X} 起"));
     }
 
     // PARKED-UNTIL: the external route. Everything below is kept as it was and
@@ -1745,16 +1767,26 @@ async fn swd_flash_write(
         // which the debugger cannot do: this adapter's access port truncates
         // every address to a four byte boundary. The part's own core can, so the
         // write is done by a routine placed in its memory.
-        let written = router
-            .swd_program_internal(
-                &selection.adapter,
-                &selection.device_id,
-                address,
-                &bytes,
-                page_size,
-            )
-            .map_err(|error| format!("写入失败: {error}"))?;
-        return Ok(format!("已写入 {written} 字节到 0x{address:08X}"));
+        // Same reasoning as the erase: one page per request so the caller can
+        // report progress. A whole-image call would be silent until it ended.
+        let page = checked_page_size(page_size)?;
+        let total = bytes.len();
+        let mut done = 0usize;
+        while done < total {
+            let take = page.min(total - done);
+            router
+                .swd_program_internal(
+                    &selection.adapter,
+                    &selection.device_id,
+                    address + done as u32,
+                    &bytes[done..done + take],
+                    page,
+                )
+                .map_err(|error| format!("写入失败: {error}"))?;
+            done += take;
+            ui.emit(UiEvent::progress("write", done as u64, total as u64));
+        }
+        return Ok(format!("已写入 {total} 字节到 0x{address:08X}"));
     }
 
     {
