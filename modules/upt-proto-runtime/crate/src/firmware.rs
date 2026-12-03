@@ -29,7 +29,7 @@ const SREC_EXTENSIONS: &[&str] = &["srec", "s19", "s28", "s37", "mot"];
 /// Hard cap for parsed formats (Intel HEX / S-record / UF2). Raw images are
 /// loaded exactly like before; this only prevents a malformed record from
 /// asking for an absurdly large in-memory image.
-const MAX_PARSED_IMAGE: usize = 256 * 1024 * 1024;
+const MAX_PARSED_IMAGE: usize = 32 * 1024 * 1024;
 
 const UF2_MAGIC_START0: u32 = 0x0A32_4655;
 const UF2_MAGIC_START1: u32 = 0x9E5D_5157;
@@ -136,7 +136,12 @@ fn looks_like_intel_hex(data: &[u8]) -> bool {
 }
 
 fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
-    let mut image: Vec<u8> = Vec::new();
+    // Records are collected first and placed afterwards. The image's origin is
+    // the lowest address in the file, which is only known once every record has
+    // been read: a file that states an absolute base would otherwise have to be
+    // materialised from address zero, and for a Cortex-M image linked at
+    // 0x0800_0000 that is 128 MiB of padding before the first real byte.
+    let mut records: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut linear_base: u64 = 0;
     let mut segment_base: u64 = 0;
     let mut saw_data = false;
@@ -145,6 +150,7 @@ fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
     // Kept so an address that restarts can be told apart from a real jump.
     let mut last_addr: u64 = 0;
     let mut last_base: u64 = 0;
+    let mut last_end: u64 = 0;
     let mut wrapped = false;
 
     for (line_no, raw_line) in data.split(|&b| b == b'\n').enumerate() {
@@ -195,15 +201,22 @@ fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
                 // data: writing them all at the same addresses -- what happened
                 // before -- let the last run overwrite every earlier one, so a
                 // 256 KiB image whose tail was blank came back as 64 KiB of FF.
-                if saw_data && linear_base + segment_base == last_base && addr < last_addr {
+                //
+                // A run only counts as restarted when the previous one filled its
+                // window exactly. Intel HEX does not require records in ascending
+                // order, and a file that legitimately writes 0x2000 then 0x0000
+                // must not be shifted by 64 KiB for it.
+                let mut base = linear_base + segment_base;
+                if saw_data && base == last_base && addr < last_addr && last_end == 0x1_0000 {
                     linear_base += 0x1_0000;
+                    base = linear_base + segment_base;
                     wrapped = true;
                 }
+                let start = base + addr;
+                records.push((start, payload.to_vec()));
                 last_base = linear_base + segment_base;
                 last_addr = addr;
-                let start = (linear_base + segment_base + addr) as usize;
-                fill_to(&mut image, start + count)?;
-                image[start..start + count].copy_from_slice(payload);
+                last_end = addr + count as u64;
                 saw_data = true;
             }
             0x01 => saw_eof = true,
@@ -215,6 +228,8 @@ fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
                     ));
                 }
                 segment_base = (((payload[0] as u16) << 8 | payload[1] as u16) as u64) << 4;
+                // The two base records replace each other rather than stacking.
+                linear_base = 0;
             }
             0x03 | 0x05 => {} // start address records: no image data
             0x04 => {
@@ -225,6 +240,8 @@ fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
                     ));
                 }
                 linear_base = (((payload[0] as u32) << 8 | payload[1] as u32) as u64) << 16;
+                // See the segment record above: the later base wins outright.
+                segment_base = 0;
             }
             other => {
                 return Err(format!(
@@ -238,6 +255,24 @@ fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
 
     if !saw_data {
         return Err("Intel HEX 文件没有数据记录".into());
+    }
+    let origin = records.iter().map(|(at, _)| *at).min().unwrap_or(0);
+    let end = records
+        .iter()
+        .map(|(at, bytes)| *at + bytes.len() as u64)
+        .max()
+        .unwrap_or(0);
+    let total = (end - origin) as usize;
+    if total > MAX_PARSED_IMAGE {
+        return Err(format!(
+            "固件镜像超过解析上限 {} MiB",
+            MAX_PARSED_IMAGE / 1024 / 1024
+        ));
+    }
+    let mut image = vec![0xFFu8; total];
+    for (address, bytes) in records {
+        let at = (address - origin) as usize;
+        image[at..at + bytes.len()].copy_from_slice(&bytes);
     }
     Ok((image, wrapped))
 }
@@ -454,10 +489,10 @@ mod tests {
         text.push_str(&write_record(&[0x12, 0x34], 0x0100, 0x00));
         text.push_str(":00000001FF\n");
         let (image, wrapped) = parse_intel_hex(text.as_bytes()).unwrap();
-        assert_eq!(image.len(), 0x10102);
-        assert_eq!(image[0], 0xFF);
-        assert_eq!(image[0x10100], 0x12);
-        assert_eq!(image[0x10101], 0x34);
+        // The image begins at its lowest data address. The programming base comes
+        // from the part, so any leading padding would shift every byte.
+        assert_eq!(image.len(), 2);
+        assert_eq!([image[0], image[1]], [0x12, 0x34]);
         assert!(!wrapped, "an explicit base is not a wrap");
     }
 
@@ -479,6 +514,35 @@ mod tests {
         assert_eq!([image[0], image[1]], [0xAA, 0xBB]);
         assert_eq!([image[0xFFFE], image[0xFFFF]], [0xCC, 0xDD]);
         assert_eq!([image[0x10000], image[0x10001]], [0x11, 0x22]);
+    }
+
+    #[test]
+    fn intel_hex_keeps_a_file_whose_records_are_not_in_order() {
+        // Records out of order are legal. Only a run that filled its window and
+        // then restarted means the address wrapped, so this must not be shifted.
+        let mut text = String::new();
+        text.push_str(&write_record(&[0xAA], 0x2000, 0x00));
+        text.push_str(&write_record(&[0xBB], 0x0000, 0x00));
+        text.push_str(":00000001FF\n");
+
+        let (image, wrapped) = parse_intel_hex(text.as_bytes()).unwrap();
+        assert!(!wrapped, "descending records are not a wrap");
+        assert_eq!(image.len(), 0x2001);
+        assert_eq!(image[0x0000], 0xBB);
+        assert_eq!(image[0x2000], 0xAA);
+    }
+
+    #[test]
+    fn intel_hex_drops_the_padding_an_absolute_base_implies() {
+        // An image linked at 0x0800_0000 must not arrive as 128 MiB of nothing.
+        let mut text = String::new();
+        text.push_str(":020000040800F2\n"); // linear base 0x0800_0000
+        text.push_str(&write_record(&[0x12, 0x34], 0x0000, 0x00));
+        text.push_str(":00000001FF\n");
+
+        let (image, _) = parse_intel_hex(text.as_bytes()).unwrap();
+        assert_eq!(image.len(), 2);
+        assert_eq!([image[0], image[1]], [0x12, 0x34]);
     }
 
     #[test]
