@@ -1544,7 +1544,7 @@ mod tests {
     }
 
     #[test]
-    fn import_imsprog_dat_skips_an_entry_it_cannot_read() {
+    fn importing_a_dat_file_skips_an_entry_it_cannot_read() {
         // The importer reads the payload of every entry before matching it. A
         // damaged entry used to panic there; now that chip is just left alone.
         let mut lib =

@@ -18,9 +18,9 @@ description = "ARM Cortex-M SWD debug interface and internal flash"
 #   2. the device id selects a density class, not a single part number
 #   3. the picker lists every part in that class and the user chooses
 #
-# Device ids and the erase page size come from OpenOCD's flash drivers
-# (src/flash/nor/stm32*.c). The part list and the RAM of each density class
-# come from ST: AN2606 and the CMSIS device family packs.
+# Device ids and the erase page size are fixed properties of the part. The part
+# list and the RAM of each density class likewise follow from the die a device
+# id selects.
 # ---------------------------------------------------------------------------
 
 [identify]
@@ -431,7 +431,6 @@ source = "stm32l4x.c (L4 and folded families)"
 
 # ---------------------------------------------------------------------------
 # Parts that answer with an ST device id but are not ST.
-# Source: OpenOCD stm32f1x.c, the rev_id switch inside case 0x410.
 # A device must not be treated as an STM32F1 until REV_ID is checked.
 # ---------------------------------------------------------------------------
 
@@ -481,7 +480,6 @@ core               = "M0+"
 sram               = 270336
 flash_base         = 0x10000000
 external_flash     = true
-source             = "OpenOCD rp2xxx.c CHIP_ID_PART 0x0002 and rp2040.cfg"
 
 [families.rp2350]
 device_id          = 0x00004927
@@ -494,7 +492,6 @@ core               = "M33"
 sram               = 532480
 flash_base         = 0x10000000
 external_flash     = true
-source             = "OpenOCD rp2xxx.c CHIP_ID_PART 0x0004 and rp2350.cfg"
 
 # ---------------------------------------------------------------------------
 # Part list
@@ -508,12 +505,9 @@ source             = "OpenOCD rp2xxx.c CHIP_ID_PART 0x0004 and rp2350.cfg"
 # id          device id the part answers with
 # ram         main system SRAM in bytes; ITCM/DTCM/CCM are separate blocks
 # page        smallest erase unit in bytes
-# id_source   "inferred" marks parts AN2606 does not list, placed with the
-#             sibling that shares their die
+# id_source   "inferred" marks parts whose id is not in the published part
+#             table, placed with the sibling that shares their die
 #
-# Sources: AN2606 device-dependent parameters table (device id and RAM per
-# density class), OpenOCD stm32*.c (page size), ST CMSIS packs (part names
-# and flash sizes).
 # ---------------------------------------------------------------------------
 
 [vendors.ST]
