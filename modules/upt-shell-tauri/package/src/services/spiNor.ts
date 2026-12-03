@@ -521,8 +521,84 @@ export function useSpiNor() {
     }
   }
 
+  /// Blank check over the debug port.
+  ///
+  /// There is no blank-check command on the debug path, so sending the serial
+  /// one would go out as a bus transaction the debug adapter does not serve
+  /// ("capability not exposed: spi_transact"). Reading the part back and looking
+  /// for a byte other than 0xFF answers the same question with a command that
+  /// does exist, and the read already reports progress in chunks.
+  async function blankCheckOverSwd(target: SwdTarget) {
+    const size = store.detectedChipSize
+    if (size === 0) {
+      store.addLog('请先检测芯片', 'warn')
+      return
+    }
+    store.isRunning = true
+    store.currentOp = '查空'
+    store.progress = 0
+    store.progressIndeterminate = false
+    store.progressElapsedMs = 0
+    store.progressMessage = '正在查空...'
+    const opStart = Date.now()
+    store.addLog(`开始查空，读取 ${size} 字节判空...`)
+
+    let unlisten: UnlistenFn | null = null
+    try {
+      unlisten = await listenProgress('read_progress', (done, total) => {
+        const pct = total > 0 ? Math.floor((done / total) * 100) : 0
+        store.progress = pct
+        store.progressMessage = withEstimate(
+          `已读取 ${done} / ${total} 字节 (${pct}%)`,
+          opStart,
+          done,
+          total,
+        )
+      })
+      const raw = await call<ArrayBuffer>('swd_read_chip', {
+        address: swdFlashBase(target),
+        length: size,
+        addressSpace: target.addressSpace,
+        apNumber: target.apNumber,
+        wake: target.wake,
+        clearErrors: false,
+      })
+      const bytes = new Uint8Array(raw)
+      let firstNonBlank: number | null = null
+      for (let i = 0; i < bytes.length; i++) {
+        if (bytes[i] !== 0xff) {
+          firstNonBlank = i
+          break
+        }
+      }
+      store.progress = 100
+      if (firstNonBlank === null) {
+        store.progressMessage = '查空完成：芯片为空 (全 FF)'
+        store.addLog(`查空完成：全部 ${bytes.length} 字节均为 0xFF`, 'success')
+      } else {
+        const at = (swdFlashBase(target) + firstNonBlank).toString(16).padStart(8, '0').toUpperCase()
+        store.progressMessage = '查空完成：芯片非空'
+        store.addLog(`查空完成：首个非空地址 0x${at}（已检查 ${bytes.length} 字节）`, 'warn')
+      }
+    } catch (e: unknown) {
+      autoStepFailed = true
+      store.addLog(`查空失败: ${String(e)}`, 'error')
+      store.progress = 0
+      store.progressMessage = ''
+    } finally {
+      unlisten?.()
+      store.isRunning = false
+      store.currentOp = ''
+    }
+  }
+
   // ── 查空 ────────────────────────────────────────────────────────────────
   async function blankCheckChip() {
+    const swdBlankTarget = swdActive()
+    if (swdBlankTarget) {
+      await blankCheckOverSwd(swdBlankTarget)
+      return
+    }
     if (!store.chipDetected || store.detectedChipSize === 0) {
       store.addLog('请先检测芯片', 'warn')
       return
