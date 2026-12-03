@@ -7,6 +7,16 @@ import { spawnSync } from 'node:child_process'
 // the generated workspace:
 //   fmt --check, check --all-targets, clippy -D warnings, test --all-targets.
 //
+// The cargo invocations carry the feature set the profile actually ships.
+// Leaving them off is not neutral: the device crate falls back to the DLL
+// backend on Windows when neither backend feature is given, and the sidecar
+// binaries declare required-features, so an unqualified run verifies a
+// different product than the one the profile builds.
+//
+// Nothing here writes to the repository. The version files are checked, not
+// synchronised: a verification run that edits five files makes "the tree was
+// clean before I started" impossible to state.
+//
 // Usage:
 //   node tools/verify.mjs --profile desktop-tauri-libusb
 
@@ -23,6 +33,10 @@ function fail(message) {
   process.exit(1)
 }
 
+function readField(text, name) {
+  return new RegExp(`^${name} = "([^"]+)"`, 'm').exec(text)?.[1] ?? null
+}
+
 const args = process.argv.slice(2)
 const profileIndex = args.indexOf('--profile')
 const profile = profileIndex >= 0 ? args[profileIndex + 1] : null
@@ -31,12 +45,29 @@ if (!profile) fail('missing --profile <name>')
 const profileFile = path.join(root, 'profiles', `${profile}.toml`)
 if (!fs.existsSync(profileFile)) fail(`profile not found: ${profileFile}`)
 const profileText = fs.readFileSync(profileFile, 'utf8')
-const ui = /^ui = "([^"]+)"/m.exec(profileText)?.[1] ?? 'tauri'
-if (!['tauri', 'slint'].includes(ui)) fail(`profile ui must be "tauri" or "slint": ${profileFile}`)
-const uiFeatureArgs = ui === 'slint' ? ['--features', 'ui-slint'] : []
 
-const versionSync = run(process.execPath, [path.join(root, 'tools', 'set-version.mjs')], root)
-if (versionSync !== 0) fail('version sync failed')
+const ui = readField(profileText, 'ui') ?? 'tauri'
+if (!['tauri', 'slint'].includes(ui)) fail(`profile ui must be "tauri" or "slint": ${profileFile}`)
+
+const backend = readField(profileText, 'backend') ?? 'libusb'
+if (!['libusb', 'dll'].includes(backend)) {
+  fail(`profile backend must be "libusb" or "dll": ${profileFile}`)
+}
+
+// One --features list, so cargo never sees the flag twice.
+const features = []
+if (ui === 'slint') features.push('ui-slint')
+features.push(backend === 'dll' ? 'hal-dll' : 'hal-libusb')
+const featureArgs = ['--features', features.join(',')]
+
+// The version files must already match version.toml. Fixing them is a
+// separate, explicit act: `npm run version:sync`.
+const versionCheck = run(
+  process.execPath,
+  [path.join(root, 'tools', 'set-version.mjs'), '--check'],
+  root,
+)
+if (versionCheck !== 0) fail('version files are out of sync with version.toml')
 
 const assemble = run(
   process.execPath,
@@ -50,13 +81,15 @@ if (!fs.existsSync(path.join(srcTauri, 'Cargo.toml'))) fail('generated Cargo.tom
 
 const steps = [
   ['cargo', ['fmt', '--all', '--', '--check']],
-  ['cargo', ['check', '--all-targets', ...uiFeatureArgs]],
-  ['cargo', ['clippy', '--all-targets', ...uiFeatureArgs, '--', '-D', 'warnings']],
-  ['cargo', ['test', '--workspace', '--all-targets', ...uiFeatureArgs]],
+  ['cargo', ['check', '--all-targets', ...featureArgs]],
+  ['cargo', ['clippy', '--all-targets', ...featureArgs, '--', '-D', 'warnings']],
+  ['cargo', ['test', '--workspace', '--all-targets', ...featureArgs]],
 ]
 
 for (const [command, commandArgs] of steps) {
   if (run(command, commandArgs, srcTauri) !== 0) fail(`${command} ${commandArgs.join(' ')} failed`)
 }
 
-console.log(`[verify] profile ${profile} (ui=${ui}) passed all checks`)
+console.log(
+  `[verify] profile ${profile} (ui=${ui}, backend=${backend}, features=${features.join(',')}) passed all checks`,
+)
