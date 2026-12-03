@@ -1038,9 +1038,19 @@ fn sidecar_errors(state: State<'_, Mutex<HalRouter>>) -> Result<Vec<(String, Str
 }
 
 #[tauri::command]
-fn sidecar_shutdown(state: State<'_, Mutex<HalRouter>>) -> Result<(), String> {
-    let mut router = state.lock().map_err(|e| e.to_string())?;
+fn sidecar_shutdown(
+    state: State<'_, Mutex<AppState>>,
+    router_state: State<'_, Mutex<HalRouter>>,
+) -> Result<(), String> {
+    let mut router = router_state.lock().map_err(|e| e.to_string())?;
     router.shutdown();
+    // Every session is gone now, so the recorded selection describes nothing.
+    // Leaving it would make the next debug command route to a session that no
+    // longer exists; clearing it sends that command down the discovery path
+    // instead.
+    let mut s = state.lock().map_err(|e| e.to_string())?;
+    s.sidecar_adapter = None;
+    s.sidecar_device = None;
     Ok(())
 }
 
@@ -1490,15 +1500,28 @@ fn ensure_debug_selection(
     state: &Mutex<AppState>,
     router: &mut HalRouter,
 ) -> Result<SidecarSelection, String> {
-    {
+    let cached = {
         let s = state.lock().map_err(|e| e.to_string())?;
-        if let (Some(adapter), Some(device)) = (s.sidecar_adapter.clone(), s.sidecar_device.clone())
-        {
-            return Ok(SidecarSelection {
-                adapter,
-                device_id: device,
-            });
+        match (s.sidecar_adapter.clone(), s.sidecar_device.clone()) {
+            (Some(adapter), Some(device)) => Some((adapter, device)),
+            _ => None,
         }
+    };
+    if let Some((adapter, device)) = cached {
+        // The pair records what was opened, not whether it still is. A shutdown
+        // or a reload drops every session and leaves this behind, and handing it
+        // back unchanged would send every later command at a session that no
+        // longer exists -- "BUSY: 会话不存在，请先 open" for the rest of the run.
+        if !router.has_session(&adapter, &device) {
+            log_info(&format!(
+                "ensure_debug_selection: reopening {adapter} / {device}"
+            ));
+            router.open(&adapter, &device)?;
+        }
+        return Ok(SidecarSelection {
+            adapter,
+            device_id: device,
+        });
     }
 
     // Nothing selected: take the first device that reports itself as one the

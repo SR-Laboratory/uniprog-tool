@@ -232,6 +232,17 @@ impl HalRouter {
         Ok(())
     }
 
+    /// Whether a session for this adapter and device is currently open.
+    ///
+    /// A stored adapter/device pair is a record of what was open, not proof it
+    /// still is: [`HalRouter::shutdown`] drops every session. Callers that keep
+    /// such a pair have to ask before routing to it.
+    pub fn has_session(&self, adapter_name: &str, device_id: &str) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.adapter == adapter_name && s.device_id == device_id)
+    }
+
     /// Route an SPI full-duplex transaction to an open adapter session.
     pub fn spi_transact(
         &mut self,
