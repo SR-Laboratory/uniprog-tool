@@ -274,30 +274,10 @@ impl PortShape {
     }
 }
 
-/// A debug port transaction that the part answered with something other than
-/// the acknowledge bit meaning "ok".
-#[derive(Debug, Clone)]
-pub struct SwdError {
-    pub operation: &'static str,
-    pub detail: String,
-}
-
-impl std::fmt::Display for SwdError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.operation, self.detail)
-    }
-}
-
-impl std::error::Error for SwdError {}
-
-impl SwdError {
-    pub fn new(operation: &'static str, detail: impl Into<String>) -> Self {
-        SwdError {
-            operation,
-            detail: detail.into(),
-        }
-    }
-}
+// The error type lives in the neutral seam so a flash strategy can report a
+// failed transaction without naming this transport. Re-exported here because
+// this is where callers have always found it.
+pub use crate::target::SwdError;
 
 type SwdResult<T> = Result<T, SwdError>;
 

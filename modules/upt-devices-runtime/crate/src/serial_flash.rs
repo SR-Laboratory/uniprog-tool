@@ -13,7 +13,7 @@
 //! Nothing here knows about a specific chip beyond the command byte layout that
 //! every part of this kind shares.
 
-use crate::swd::SwdError;
+use crate::target::SwdError;
 
 /// Read identification.
 const CMD_READ_ID: u8 = 0x9F;

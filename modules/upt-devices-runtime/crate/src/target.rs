@@ -14,7 +14,36 @@
 //! The addresses below are the Cortex-M debug block. They are the same on every
 //! part of this kind, so they belong here rather than beside one transport.
 
-use crate::swd::SwdError;
+// -- the error every transport and every strategy reports -------------------
+//
+// It lives here, not in the SWD module, because this module is the neutral seam:
+// a strategy that drives a flash controller never names a transport, and this
+// file must not need to either. The SWD module re-exports it so existing paths
+// keep working.
+
+/// A transaction that the part answered with something other than success.
+#[derive(Debug, Clone)]
+pub struct SwdError {
+    pub operation: &'static str,
+    pub detail: String,
+}
+
+impl std::fmt::Display for SwdError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.operation, self.detail)
+    }
+}
+
+impl std::error::Error for SwdError {}
+
+impl SwdError {
+    pub fn new(operation: &'static str, detail: impl Into<String>) -> Self {
+        SwdError {
+            operation,
+            detail: detail.into(),
+        }
+    }
+}
 
 // -- core control ----------------------------------------------------------
 //

@@ -11,7 +11,7 @@
 //! been checked against a reference are listed; adding one is a matter of
 //! describing where its registers live.
 
-use crate::swd::SwdError;
+use crate::target::SwdError;
 use crate::target::{
     TargetAccess, CORE_PC, CORE_R0, CORE_R1, DCRDR, DCRSR, DCRSR_WRITE, DHCSR, DHCSR_ENABLE,
     DHCSR_KEY,
