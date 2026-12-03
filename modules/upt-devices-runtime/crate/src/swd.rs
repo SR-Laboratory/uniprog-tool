@@ -780,36 +780,6 @@ impl Ch347Swd {
         Ok((id, other))
     }
 
-    /// Confirm the access port answers the layout this shape describes.
-    ///
-    /// Identification reads the debug port's own register, which is the same
-    /// transfer whatever the access-port layout is: a shape that is wrong for the
-    /// part still answers it, so the first candidate offered always wins and the
-    /// part is then addressed through a layout it does not have. The access
-    /// port's identification register is the cheapest read that only answers when
-    /// the layout is right.
-    pub fn probe_access_port(&self, shape: PortShape) -> SwdResult<()> {
-        const AP_IDR: u8 = 0xFC;
-        const DP_RDBUFF: u8 = 0x0C;
-        self.ensure_prepared(shape, CSW_32BIT)?;
-        // An access-port read is answered on the transfer after it, so the body
-        // of the read itself carries the previous result. Issue the read here and
-        // fetch the value from the buffer; taking it from the read's own reply is
-        // what made this probe reject every layout.
-        let (ack, _) = self.read_raw(true, AP_IDR)?;
-        if ack != ACK_OK {
-            return Err(SwdError::new("access port", format!("ack {ack:#04X}")));
-        }
-        let idr = self.dp_read(DP_RDBUFF)?;
-        if idr == 0 || idr == u32::MAX {
-            return Err(SwdError::new(
-                "access port",
-                format!("no identification register at this layout (0x{idr:08X})"),
-            ));
-        }
-        Ok(())
-    }
-
     /// Power both domains and clear any latched error.
     pub fn power_up(&self) -> SwdResult<()> {
         // This writes the select register, so any cached access-port setup is
