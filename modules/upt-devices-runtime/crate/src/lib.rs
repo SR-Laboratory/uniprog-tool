@@ -1,5 +1,8 @@
 pub mod ch34x;
 pub mod serprog;
+// Reading and writing a target's memory and core. Every flash strategy below
+// goes through this, so the cost of a transfer is decided in one place.
+pub mod target;
 // Serial Wire Debug over the vendor driver interface, with no dependency on the
 // closed userspace library.
 pub mod swd;

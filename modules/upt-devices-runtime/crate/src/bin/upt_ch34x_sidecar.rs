@@ -13,11 +13,11 @@ use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 
 use upt_devices::ch34x::{self, Ch34xDevice, Ch34xSettings, ChipKind, DeviceMode};
-use upt_devices::stm32_flash::WordPort;
 use upt_devices::swd::{
     self, AddressSpace, Ch347Swd, PortShape, SwdError, WAKE_JTAG_TO_DORMANT_TO_SWD,
     WAKE_JTAG_TO_SWD,
 };
+use upt_devices::target::TargetAccess;
 
 const FRAME_HEADER_LEN: usize = 4;
 const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
@@ -611,7 +611,7 @@ struct ProgrammerPort<'a> {
     shape: PortShape,
 }
 
-impl upt_devices::stm32_flash::WordPort for ProgrammerPort<'_> {
+impl upt_devices::target::TargetAccess for ProgrammerPort<'_> {
     fn read(&mut self, address: u32) -> Result<u32, SwdError> {
         self.adapter.read_word(self.shape, address)
     }
@@ -622,6 +622,12 @@ impl upt_devices::stm32_flash::WordPort for ProgrammerPort<'_> {
 
     fn write_halfword(&mut self, address: u32, value: u16) -> Result<(), SwdError> {
         self.adapter.write_halfword(self.shape, address, value)
+    }
+
+    /// The adapter can put a whole burst in one packet, which is what the flash
+    /// sequences are written to ask for.
+    fn write_pairs(&mut self, writes: &[(u32, u32)]) -> Result<(), SwdError> {
+        self.adapter.write_pairs(self.shape, writes)
     }
 
     fn halt_core(&mut self) -> Result<(), SwdError> {

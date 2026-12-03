@@ -124,42 +124,17 @@ const MAX_BATCH_WORDS: usize = 64;
 // the narrow writes a debugger can make has to program itself, which means
 // running code on it: stop the core, place a routine in its memory, point it at
 // the routine and let it go, then wait for it to stop again.
+//
+// The addresses and register numbers themselves live in `target`, because they
+// are the same on every part of this kind rather than properties of this
+// transport. They are re-exported so a caller that already reaches for the
+// transport does not need a second import.
 
-/// Debug halt and status. Writing the key alongside the request is what stops
-/// or starts the core.
-const DHCSR: u32 = 0xE000_EDF0;
-/// Read or write one core register.
-const DCRSR: u32 = 0xE000_EDF4;
-/// Holds the value being transferred by the register access.
-const DCRDR: u32 = 0xE000_EDF8;
-/// The key half of a debug control write; writing anything else is ignored.
-const DCRSR_READ: u32 = 0x0000_0000;
-const DCRSR_WRITE: u32 = 0x0001_0000;
-
-/// Status bits in the debug halt register.
-const DHCSR_HALT: u32 = 1 << 1;
-const DHCSR_ENABLE: u32 = 1 << 0;
-const DHCSR_STATUS_LOCKUP: u32 = 1 << 19;
-const DHCSR_STATUS_HALTED: u32 = 1 << 17;
-/// Key that must accompany every halt or run request.
-const DHCSR_KEY: u32 = 0xA05F_0000;
-
-/// Application interrupt and reset control. Writing the key with the reset
-/// request restarts the part, which is how it is left after being used.
-const AIRCR: u32 = 0xE000_ED0C;
-const AIRCR_RESET: u32 = 0x05FA_0004;
-
-/// Core register numbers as the transfer register expects them.
-pub const CORE_R0: u16 = 0;
-pub const CORE_R1: u16 = 1;
-pub const CORE_R2: u16 = 2;
-pub const CORE_R3: u16 = 3;
-pub const CORE_R4: u16 = 4;
-pub const CORE_R5: u16 = 5;
-pub const CORE_SP: u16 = 13;
-pub const CORE_LR: u16 = 14;
-pub const CORE_PC: u16 = 15;
-pub const CORE_XPSR: u16 = 16;
+pub use crate::target::{
+    CoreState, AIRCR, AIRCR_RESET, CORE_LR, CORE_PC, CORE_R0, CORE_R1, CORE_R2, CORE_R3, CORE_R4,
+    CORE_R5, CORE_SP, CORE_XPSR, DCRDR, DCRSR, DCRSR_READ, DCRSR_WRITE, DHCSR, DHCSR_ENABLE,
+    DHCSR_HALT, DHCSR_KEY, DHCSR_STATUS_HALTED, DHCSR_STATUS_LOCKUP,
+};
 
 /// Most payload bytes to ask for in one read.
 ///
@@ -168,13 +143,6 @@ pub const CORE_XPSR: u16 = 16;
 /// it looks like: batching up to the figure above was verified end to end at
 /// this setting.
 const MAX_PAYLOAD_PER_READ: usize = 480;
-
-/// What a core is doing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CoreState {
-    pub halted: bool,
-    pub lockup: bool,
-}
 
 /// A sequence of clocks and data bits pushed out before a transfer.
 pub type WakeSequence = &'static [u8];
@@ -1199,15 +1167,31 @@ impl Ch347Swd {
         Self::expect_write_acks(&body, 2)
     }
 
-    /// Write one word of target memory.
-    pub fn write_word(&self, shape: PortShape, address: u32, value: u32) -> SwdResult<()> {
+    /// Write several words in one packet.
+    ///
+    /// Each pair is an address register write followed by a data register write,
+    /// so a burst costs one round trip rather than one per word. The setup is
+    /// already in place by then, which is the other half of why this is worth
+    /// doing: a caller with eight writes to make should hand them over in one
+    /// call rather than make eight.
+    pub fn write_pairs(&self, shape: PortShape, writes: &[(u32, u32)]) -> SwdResult<()> {
+        if writes.is_empty() {
+            return Ok(());
+        }
         self.ensure_prepared(shape, CSW_32BIT)?;
 
-        let mut operations = Vec::with_capacity(18);
-        Self::push_reg_write(&mut operations, true, 0x04, address);
-        Self::push_reg_write(&mut operations, true, 0x0C, value);
-        let body = self.run_group(&operations, 5)?;
-        Self::expect_write_acks(&body, 2)
+        let mut operations = Vec::with_capacity(writes.len() * 18);
+        for (address, value) in writes {
+            Self::push_reg_write(&mut operations, true, 0x04, *address);
+            Self::push_reg_write(&mut operations, true, 0x0C, *value);
+        }
+        let body = self.run_group(&operations, writes.len() * 4 + 1)?;
+        Self::expect_write_acks(&body, writes.len() * 2)
+    }
+
+    /// Write one word of target memory.
+    pub fn write_word(&self, shape: PortShape, address: u32, value: u32) -> SwdResult<()> {
+        self.write_pairs(shape, &[(address, value)])
     }
 
     /// Move bytes through the RP2350 QSPI passthrough.

@@ -15,8 +15,9 @@
 //!
 //!   UPT_PAGE=0x0800FC00 UPT_BYTES=1024 cargo run --release --example stm32_write_bench
 
-use upt_devices::stm32_flash::{FlashRegisters, InternalFlash, WordPort};
+use upt_devices::stm32_flash::{FlashRegisters, InternalFlash};
 use upt_devices::swd::{AddressSpace, Ch347Swd, PortShape, SwdError, CORE_PC, WAKE_JTAG_TO_SWD};
+use upt_devices::target::TargetAccess;
 
 /// The whole part, which is what gets compared before and after.
 const FLASH_BASE: u32 = 0x0800_0000;
@@ -28,7 +29,7 @@ struct AdapterPort<'a> {
     shape: PortShape,
 }
 
-impl WordPort for AdapterPort<'_> {
+impl TargetAccess for AdapterPort<'_> {
     fn read(&mut self, address: u32) -> Result<u32, SwdError> {
         self.adapter.read_word(self.shape, address)
     }
@@ -39,6 +40,10 @@ impl WordPort for AdapterPort<'_> {
 
     fn write_halfword(&mut self, address: u32, value: u16) -> Result<(), SwdError> {
         self.adapter.write_halfword(self.shape, address, value)
+    }
+
+    fn write_pairs(&mut self, writes: &[(u32, u32)]) -> Result<(), SwdError> {
+        self.adapter.write_pairs(self.shape, writes)
     }
 
     fn halt_core(&mut self) -> Result<(), SwdError> {

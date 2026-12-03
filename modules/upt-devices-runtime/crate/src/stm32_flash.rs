@@ -12,75 +12,10 @@
 //! describing where its registers live.
 
 use crate::swd::SwdError;
-
-/// Word access to a halted part's memory.
-/// Core register numbers used to set up a call into the part.
-const CORE_R0: u16 = 0;
-const CORE_R1: u16 = 1;
-const CORE_PC: u16 = 15;
-
-pub trait WordPort {
-    fn read(&mut self, address: u32) -> Result<u32, SwdError>;
-    fn write(&mut self, address: u32, value: u32) -> Result<(), SwdError>;
-
-    /// Write one halfword.
-    ///
-    /// Programming these parts works in halfwords, and a part that only accepts
-    /// halfword writes rejects anything wider. A transport that can size its
-    /// accesses should override this; the fallback is correct only where a
-    /// wider write happens to be accepted.
-    fn write_halfword(&mut self, address: u32, value: u16) -> Result<(), SwdError> {
-        self.write(address, u32::from(value))
-    }
-
-    // -- core control ------------------------------------------------------
-    //
-    // Needed only by the path that lets the part program itself. A transport
-    // that cannot do this leaves the default, and the caller reports that the
-    // part's own core cannot be used.
-
-    fn halt_core(&mut self) -> Result<(), SwdError> {
-        Err(SwdError::new(
-            "halt",
-            "this transport cannot stop the core".to_string(),
-        ))
-    }
-
-    fn resume_core(&mut self) -> Result<(), SwdError> {
-        Err(SwdError::new(
-            "resume",
-            "this transport cannot start the core".to_string(),
-        ))
-    }
-
-    fn reset_core(&mut self) -> Result<(), SwdError> {
-        Err(SwdError::new(
-            "reset",
-            "this transport cannot reset the part".to_string(),
-        ))
-    }
-
-    fn core_halted(&mut self) -> Result<bool, SwdError> {
-        Err(SwdError::new(
-            "state",
-            "this transport cannot read the core".to_string(),
-        ))
-    }
-
-    fn read_core_register(&mut self, _register: u16) -> Result<u32, SwdError> {
-        Err(SwdError::new(
-            "register",
-            "this transport cannot read a register".to_string(),
-        ))
-    }
-
-    fn write_core_register(&mut self, _register: u16, _value: u32) -> Result<(), SwdError> {
-        Err(SwdError::new(
-            "register",
-            "this transport cannot write a register".to_string(),
-        ))
-    }
-}
+use crate::target::{
+    TargetAccess, CORE_PC, CORE_R0, CORE_R1, DCRDR, DCRSR, DCRSR_WRITE, DHCSR, DHCSR_ENABLE,
+    DHCSR_KEY,
+};
 
 /// Where a family keeps its flash controller.
 #[derive(Debug, Clone, Copy)]
@@ -157,13 +92,17 @@ const POLL_LIMIT: usize = 100_000;
 
 /// Programming an internal flash.
 pub struct InternalFlash<'a> {
-    port: &'a mut dyn WordPort,
+    port: &'a mut dyn TargetAccess,
     registers: FlashRegisters,
     page_size: usize,
 }
 
 impl<'a> InternalFlash<'a> {
-    pub fn new(port: &'a mut dyn WordPort, registers: FlashRegisters, page_size: usize) -> Self {
+    pub fn new(
+        port: &'a mut dyn TargetAccess,
+        registers: FlashRegisters,
+        page_size: usize,
+    ) -> Self {
         Self {
             port,
             registers,
@@ -331,15 +270,24 @@ impl<'a> InternalFlash<'a> {
         let mut offset = 0usize;
         while offset + 1 < data.len() {
             let halfword = u16::from_le_bytes([data[offset], data[offset + 1]]);
-            self.clear_flags()?;
 
-            // The core does the one thing the debugger cannot.
-            self.port
-                .write_core_register(CORE_R0, address + offset as u32)?;
-            self.port
-                .write_core_register(CORE_R1, u32::from(halfword))?;
-            self.port.write_core_register(CORE_PC, routine_at)?;
-            self.port.resume_core()?;
+            // The whole hand-over travels as one burst: clear the completion
+            // flag, give the core its two arguments and the routine's address,
+            // then let it go. The register transfers in between take a couple of
+            // core cycles while the packet's own clocking is some two orders of
+            // magnitude slower, so nothing is still in flight when the next write
+            // lands. Sending these one call at a time is what made a flash write
+            // take minutes.
+            self.port.write_pairs(&[
+                (self.registers.status, STATUS_CLEAR),
+                (DCRDR, address + offset as u32),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_R0)),
+                (DCRDR, u32::from(halfword)),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_R1)),
+                (DCRDR, routine_at),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_PC)),
+                (DHCSR, DHCSR_KEY | DHCSR_ENABLE),
+            ])?;
 
             let mut stopped = false;
             for _ in 0..2000 {
@@ -440,7 +388,7 @@ mod tests {
         registers: FlashRegisters,
     }
 
-    impl WordPort for FakeAccess {
+    impl TargetAccess for FakeAccess {
         fn read(&mut self, address: u32) -> Result<u32, SwdError> {
             self.reads.borrow_mut().push(address);
             if address == self.registers.status {

@@ -10,10 +10,11 @@
 //!
 //!   UPT_PAGE=0x0800FC00 UPT_PAGE_SIZE=1024 cargo run --example stm32_flash_cycle
 
-use upt_devices::stm32_flash::{FlashRegisters, InternalFlash, WordPort};
+use upt_devices::stm32_flash::{FlashRegisters, InternalFlash};
 use upt_devices::swd::{
     enumerate_interfaces, AddressSpace, Ch347Swd, PortShape, SwdError, WAKE_JTAG_TO_SWD,
 };
+use upt_devices::target::TargetAccess;
 
 /// Debug port access to a halted part's memory.
 struct AdapterPort<'a> {
@@ -21,7 +22,7 @@ struct AdapterPort<'a> {
     shape: PortShape,
 }
 
-impl WordPort for AdapterPort<'_> {
+impl TargetAccess for AdapterPort<'_> {
     fn read(&mut self, address: u32) -> Result<u32, SwdError> {
         self.adapter.read_word(self.shape, address)
     }
