@@ -1409,16 +1409,13 @@ async fn swd_read_memory(
     wake: String,
     clear_errors: bool,
 ) -> Result<Vec<u8>, String> {
-    let selection = {
-        let s = state.lock().map_err(|e| e.to_string())?;
-        match (s.sidecar_adapter.clone(), s.sidecar_device.clone()) {
-            (Some(adapter), Some(device_id)) => SidecarSelection { adapter, device_id },
-            _ => return Err("未选择调试适配器".to_string()),
-        }
-    };
-
     let shape = SwdPortShape::custom_from(&address_space, ap_number, &wake, clear_errors)?;
     let mut router = router_state.lock().map_err(|e| e.to_string())?;
+    // The same selection the other debug commands use: it picks the adapter when
+    // the caller has not, and refuses one that cannot host a debug connection.
+    // Doing it here by hand would leave this the one operation that behaves
+    // differently from its neighbours.
+    let selection = ensure_debug_selection(&state, &mut router)?;
     // Re-identifying with the requested shape pins the adapter to it, so a
     // shape left over from an earlier part cannot be used here.
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
