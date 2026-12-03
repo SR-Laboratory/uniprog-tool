@@ -466,10 +466,18 @@ fn handle_swd_identify(
     // part came out of reset, and the caller cannot know that.
     match adapter.identify_trying_both(shape) {
         Ok((device_id, used)) => {
-            *slot = Some(PortShape {
+            let settled = PortShape {
                 wake: used,
                 ..shape
-            });
+            };
+            // The read above is a debug-port transfer and answers whatever the
+            // access-port layout is, so it cannot tell a right layout from a
+            // wrong one. Say so here rather than leaving every later access to
+            // fail or, worse, to reach the wrong register.
+            if let Err(error) = adapter.probe_access_port(settled) {
+                return swd_error(id, "identify", error);
+            }
+            *slot = Some(settled);
             success_response(
                 id,
                 json!({
