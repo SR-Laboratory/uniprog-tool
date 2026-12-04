@@ -111,6 +111,32 @@ pub struct FlashRegisters {
     pub error_mask: u32,
     /// Control bits that select a page or sector erase.
     pub page_erase: u32,
+    /// Register the latched flags are written back to.
+    ///
+    /// Equal to [`status`](Self::status) where the status register is itself
+    /// write-to-clear, which is every block this driver described before the H7
+    /// parts. The H7 blocks keep a register of their own for it: the flags are
+    /// acknowledged at `ICR/CCR`, `0x14` above the classic block's base and
+    /// `0x28` above the one the H7R/S parts present (`stm32h7x.c:56`, `:71`),
+    /// while the flag the wait polls is read from `SR` at `0x10` (`:54`) or,
+    /// on those parts, from `ISR` at `0x24` (`:74`, `:377-380`).
+    pub clear: u32,
+    /// Where the sector or page number starts in the control register.
+    ///
+    /// Three on the blocks whose word the F2 and L4 drivers write, and the
+    /// position the erase path used before a family could describe its own
+    /// word. The H7 families do not share one: the parts that keep the whole
+    /// word as the driver builds it put the number at bit 8
+    /// (`stm32h7x.c:216`), and the ones whose encoder masks the parallelism
+    /// field out put it at bit 6 (`:227`).
+    pub page_shift: u32,
+    /// Parallelism bits the erase asks the controller for.
+    ///
+    /// Zero where the block has no such field, and zero on the H7 parts whose
+    /// encoding masks it out of the word (`stm32h7x.c:225`): the erase still
+    /// asks those parts for a 64 bit step (`:612`), and the answer is a word
+    /// with no parallelism in it.
+    pub psize: u32,
 }
 
 impl FlashRegisters {
@@ -140,6 +166,9 @@ impl FlashRegisters {
             lock_bit: CONTROL_LOCK,
             error_mask: STATUS_ERRORS,
             page_erase: CONTROL_PAGE_ERASE,
+            clear: 0x4002_200C,
+            page_shift: CONTROL_PAGE_SHIFT,
+            psize: 0,
         }
     }
 }
@@ -359,17 +388,22 @@ impl Stm32Controller {
     /// error there instead (`stm32f2x.c:156`, `stm32l4x.h:44`), so a fixed
     /// position would read a finished erase as a failed one on those two. The
     /// L4 block reports completion at bit 0 (`stm32l4x.h:48`), the Lx block at
-    /// bit 1 (`stm32lx.c:60`) and the H7 block at bit 16 (`stm32h7x.c:100`). The
-    /// F2 block names no flag: its operations finish by clearing the busy flag
-    /// at bit 16 (`stm32f2x.c:153`, waited on at `:289`), which the family's busy
-    /// mask already describes.
+    /// bit 1 (`stm32lx.c:60`). The F2 block names no flag: its operations
+    /// finish by clearing the busy flag at bit 16 (`stm32f2x.c:153`, waited on
+    /// at `:289`), which the family's busy mask already describes.
+    ///
+    /// The H7 controller names none either, and for the same reason: the block
+    /// reports a finished operation by clearing its queue-busy flag
+    /// (`stm32h7x.c:104`, waited on at `:389-402`), and only the H7R/S parts
+    /// latch an end-of-operation flag, which is that family's own bit 16
+    /// (`:100`, read from `ISR` at `:379`).
     pub const fn completion_bit(self) -> u32 {
         match self {
             Self::F1 => STATUS_END_OF_OPERATION,
             Self::F2 => 0,
             Self::Lx => 1 << 1,
             Self::L4 => 1 << 0,
-            Self::H7 => 1 << 16,
+            Self::H7 => 0,
         }
     }
 
@@ -411,6 +445,68 @@ impl Stm32Controller {
             3 => Some(Self::L4),
             4 => Some(Self::H7),
             _ => None,
+        }
+    }
+}
+
+/// How a family's part builds the control word, when its controller encodes the
+/// whole word rather than exposing fixed bits.
+///
+/// The H7 controller has no fixed start bit (`stm32h7x.c:87` names one, but the
+/// encoder moves it): a part's erase word is assembled as
+/// `selects | parallelism | sector << shift`, and the encoder decides whether
+/// the start bit stays where it is and whether the parallelism field survives
+/// (`:214-217`, `:219-228`). Two such encoders are in use, one per group of
+/// parts, so the numbers travel rather than being picked from a controller
+/// enum: a family with the numbers wrong erases the wrong sector, and a guess
+/// here is not something the erase sequence can recover from.
+///
+/// The block's offsets travel with them because the parts do not agree on where
+/// their registers are either: the parts that report through `SR` keep their
+/// flags-acknowledge register at `0x14` (`:54-56`), and the parts that report
+/// through `ISR` keep status at `0x24` and the acknowledge register at `0x28`
+/// (`:71`, `:74`).
+///
+/// Every number is a complete description rather than a patch on the
+/// controller's row: a zero is a described absence, and a bit position of 32 or
+/// more is not a bit of a control word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FamilyControl {
+    /// Bit position that starts the operation.
+    pub start_bit: u8,
+    /// Bit position the sector number starts at.
+    pub page_shift: u8,
+    /// Parallelism bits the word carries, zero where the encoding drops them.
+    pub psize: u32,
+    /// Status bit that reports a finished operation, zero where the block
+    /// reports it by clearing its busy flag.
+    pub completion_bit: u8,
+    /// The whole control word that selects programming.
+    pub program: u32,
+    /// Offset of the key register from the family's register base.
+    pub key: u8,
+    /// Offset of the status register, read to wait for an operation.
+    pub status: u8,
+    /// Offset of the control register, written to select and start one.
+    pub control: u8,
+    /// Offset of the register the latched flags are written back to.
+    pub clear: u8,
+}
+
+impl FamilyControl {
+    /// One bit of a 32 bit control or status word, or zero for a position that
+    /// names none.
+    ///
+    /// Zero is not a bit position here: a description that carries no
+    /// completion flag says so with zero, and a start bit at position zero is
+    /// not something these blocks have. A record read from a file is free to
+    /// carry anything else, and shifting by 32 or more is not an answer: it
+    /// aborts the process that hosts this code.
+    const fn mask(position: u8) -> u32 {
+        if position == 0 || position >= 32 {
+            0
+        } else {
+            1 << position
         }
     }
 }
@@ -475,6 +571,9 @@ struct BlockOffsets {
     key: u32,
     status: u32,
     control: u32,
+    /// The offset of the register the latched flags are written back to, which
+    /// is the status register itself on every block that clears through it.
+    clear: u32,
     /// The offset of the address register, `None` where the block has no such
     /// register.
     address: Option<u32>,
@@ -491,11 +590,13 @@ impl BlockOffsets {
     /// nothing reads it and then start an erase of whatever that register held.
     const fn of(controller: Stm32Controller) -> Self {
         match controller {
-            // stm32f1x.c:32 KEYR, :34 SR, :35 CR, :36 AR.
+            // stm32f1x.c:32 KEYR, :34 SR, :35 CR, :36 AR. The status register
+            // is write-to-clear (`:80`), so it acknowledges its own flags.
             Stm32Controller::F1 => Self {
                 key: 0x04,
                 status: 0x0C,
                 control: 0x10,
+                clear: 0x0C,
                 address: Some(0x14),
                 program_key: None,
             },
@@ -505,6 +606,7 @@ impl BlockOffsets {
                 key: 0x04,
                 status: 0x0C,
                 control: 0x10,
+                clear: 0x0C,
                 address: None,
                 program_key: None,
             },
@@ -514,6 +616,7 @@ impl BlockOffsets {
                 key: 0x0C,
                 status: 0x18,
                 control: 0x04,
+                clear: 0x18,
                 address: None,
                 program_key: Some(0x10),
             },
@@ -522,14 +625,19 @@ impl BlockOffsets {
                 key: 0x08,
                 status: 0x10,
                 control: 0x14,
+                clear: 0x10,
                 address: None,
                 program_key: None,
             },
-            // stm32h7x.c:52 KEYR, :54 SR, :55 CR.
+            // stm32h7x.c:52 KEYR, :54 SR, :55 CR, and the flags are written
+            // back to ICR/CCR at :56 rather than to the status register. The
+            // parts that report through `ISR` answer at other offsets, which
+            // their families carry in a control description of their own.
             Stm32Controller::H7 => Self {
                 key: 0x04,
                 status: 0x10,
                 control: 0x0C,
+                clear: 0x14,
                 address: None,
                 program_key: None,
             },
@@ -574,6 +682,30 @@ impl FlashRegisters {
         error_mask: u32,
         page_erase: u32,
     ) -> Self {
+        Self::from_family_numbers(
+            controller, regs_base, busy_mask, error_mask, page_erase, None,
+        )
+    }
+
+    /// Build a register description from a family's masks and its own control
+    /// word description.
+    ///
+    /// A family that carries a [`FamilyControl`] uses it whole: the start bit,
+    /// the position of the sector number, the parallelism field, the register
+    /// offsets and the bit that reports completion all come from it, and none
+    /// of them falls back to the controller's row. Two of those are positions
+    /// the controller cannot answer for — the start bit of an H7 part is moved
+    /// by its encoder (`stm32h7x.c:227`) — and the rest are per part: one H7
+    /// part reads its status at `0x24` while the controller's row says `0x10`
+    /// (`:74`).
+    pub const fn from_family_numbers(
+        controller: Stm32Controller,
+        regs_base: u32,
+        busy_mask: u32,
+        error_mask: u32,
+        page_erase: u32,
+        control: Option<FamilyControl>,
+    ) -> Self {
         let offsets = BlockOffsets::of(controller);
         let address = match offsets.address {
             Some(offset) => Some(regs_base + offset),
@@ -583,22 +715,55 @@ impl FlashRegisters {
             Some(offset) => Some(regs_base + offset),
             None => None,
         };
+        let (key, status, control_register, clear) = match control {
+            Some(by_family) => (
+                regs_base + by_family.key as u32,
+                regs_base + by_family.status as u32,
+                regs_base + by_family.control as u32,
+                regs_base + by_family.clear as u32,
+            ),
+            None => (
+                regs_base + offsets.key,
+                regs_base + offsets.status,
+                regs_base + offsets.control,
+                regs_base + offsets.clear,
+            ),
+        };
+        let (start_bit, page_shift, psize, completion_bit, program_select) = match control {
+            Some(by_family) => (
+                FamilyControl::mask(by_family.start_bit),
+                by_family.page_shift as u32,
+                by_family.psize,
+                FamilyControl::mask(by_family.completion_bit),
+                by_family.program,
+            ),
+            None => (
+                controller.start_bit(),
+                CONTROL_PAGE_SHIFT,
+                0,
+                controller.completion_bit(),
+                controller.program_select(),
+            ),
+        };
         Self {
-            key: regs_base + offsets.key,
-            status: regs_base + offsets.status,
-            control: regs_base + offsets.control,
+            key,
+            status,
+            control: control_register,
             address,
             program_key,
             second_control: None,
             page_in_control: controller.page_in_control(),
             erase_by_first_word: controller.erases_by_first_word(),
-            start_bit: controller.start_bit(),
-            program_select: controller.program_select(),
+            start_bit,
+            program_select,
             busy_mask,
-            completion_bit: controller.completion_bit(),
+            completion_bit,
             lock_bit: controller.lock_bit(),
             error_mask,
             page_erase,
+            clear,
+            page_shift,
+            psize,
         }
     }
 
@@ -692,6 +857,16 @@ pub struct FlashFamily {
     /// and the rest of the map is built from the rule it came from
     /// (`stm32f2x.c:899-906`).
     pub sector_uniform: bool,
+    /// How a part of this family builds its control word, when its controller
+    /// encodes the whole word instead of exposing fixed bits.
+    ///
+    /// `None` for every family whose controller answers with fixed bits, which
+    /// is what [`from_numbers`](Self::from_numbers) leaves. A family that
+    /// carries one hands it to both register descriptions it builds —
+    /// [`registers`](Self::registers) and the second bank's block in
+    /// [`second_bank`](Self::second_bank) — so the encoder cannot be applied to
+    /// one bank and lost on the other.
+    pub control: Option<FamilyControl>,
 }
 
 /// What a family says about its erase map and its bank arrangement.
@@ -770,7 +945,19 @@ impl FlashFamily {
             bank_option: None,
             bank_select: 0,
             sector_uniform: true,
+            control: None,
         })
+    }
+
+    /// Give the family the control word description its part needs.
+    ///
+    /// A family whose controller computes the whole word per part cannot be
+    /// driven without this, and one whose controller does not is unaffected by
+    /// it: the numbers are the family's own, and nothing else is derived from
+    /// them.
+    pub fn with_control(mut self, control: FamilyControl) -> Self {
+        self.control = Some(control);
+        self
     }
 
     /// Add what the family says about its erase map and its bank arrangement.
@@ -828,7 +1015,17 @@ impl FlashFamily {
     /// arrangement, and the rest of the map follows from the rule those numbers
     /// were read from (`stm32f2x.c:899-906`).
     pub fn erase_geometry(&self) -> Result<Option<EraseGeometry>, SwdError> {
-        if self.bank_option.is_none() && self.sector_uniform {
+        // A part whose banks have a block each names its bank with that block
+        // rather than with a bit, and the erase path then has to number the
+        // sectors from the bank they are in: the second block's control word
+        // takes the sector's index in its own bank, which is how the reference
+        // counts them (`stm32h7x.c:145-146`, `:1001`). That only matters where a
+        // number is what names the sector; the blocks whose page goes by address
+        // are driven the same way either way.
+        let banks_by_block = self.banks.max(1) > 1
+            && self.regs_base_dual_offset != 0
+            && self.controller.page_in_control();
+        if self.bank_option.is_none() && self.sector_uniform && !banks_by_block {
             return Ok(None);
         }
         Ok(Some(EraseGeometry {
@@ -838,6 +1035,8 @@ impl FlashFamily {
             bank_select: self.bank_select,
             size_reg: self.size_reg,
             max_capacity_kb: self.max_capacity_kb,
+            banks: self.banks.max(1),
+            blocks_apart: self.regs_base_dual_offset != 0,
             sector_map: if self.sector_uniform {
                 SectorMap::Uniform
             } else {
@@ -848,12 +1047,13 @@ impl FlashFamily {
 
     /// The register description and masks these numbers name.
     pub fn registers(&self) -> FlashRegisters {
-        FlashRegisters::from_numbers(
+        FlashRegisters::from_family_numbers(
             self.controller,
             self.regs_base,
             self.sr_bsy_mask,
             self.sr_error_mask,
             self.cr_page_erase,
+            self.control,
         )
     }
 
@@ -913,12 +1113,13 @@ impl FlashFamily {
         if self.regs_base_dual_offset != 0 {
             return Ok(Some(SecondBank {
                 starts_at,
-                registers: Some(FlashRegisters::from_numbers(
+                registers: Some(FlashRegisters::from_family_numbers(
                     self.controller,
                     self.regs_base + self.regs_base_dual_offset,
                     self.sr_bsy_mask,
                     self.sr_error_mask,
                     self.cr_page_erase,
+                    self.control,
                 )),
                 named_by_control_bit: false,
             }));
@@ -1059,6 +1260,14 @@ pub struct EraseGeometry {
     pub max_capacity_kb: u32,
     /// Whether one erase unit covers the part, or its sectors step.
     pub sector_map: SectorMap,
+    /// How many banks the part presents.
+    pub banks: u32,
+    /// Whether the part's banks have a register block each.
+    ///
+    /// Such a part names its bank by the block the operation is armed on, so it
+    /// needs no control bit for it, and its sector numbers count from the first
+    /// sector of the bank the block serves (`stm32h7x.c:145-146`, `:1001`).
+    pub blocks_apart: bool,
 }
 
 impl EraseGeometry {
@@ -1072,6 +1281,20 @@ impl EraseGeometry {
         self.layout(capacity_kb, two_banks)?.sectors()
     }
 
+    /// Whether this part presents two banks in the arrangement it is in.
+    ///
+    /// The option word decides it where the part stores the choice, and the
+    /// family's bank count decides it where the banks have a block each: a part
+    /// whose second bank has its own registers is in the two-bank arrangement
+    /// whatever a word nothing reads says.
+    fn presents_two_banks(&self, from_word: bool) -> bool {
+        if self.bank_option.is_some() {
+            from_word
+        } else {
+            self.banks.max(1) > 1 && self.blocks_apart
+        }
+    }
+
     /// The arrangement an erase of such a part runs under.
     ///
     /// The unit comes from the arrangement, the bank boundary from the capacity,
@@ -1080,6 +1303,7 @@ impl EraseGeometry {
     /// guess: a zero unit cannot be divided by, and a two-bank part without a
     /// bank bit would erase the first bank's sector instead of the second one's.
     fn layout(&self, capacity_kb: u32, two_banks: bool) -> Result<EraseLayout, SwdError> {
+        let two_banks = self.presents_two_banks(two_banks);
         let smallest = if two_banks {
             self.page_dual
         } else {
@@ -1091,7 +1315,10 @@ impl EraseGeometry {
                 "a page size of zero cannot describe a page".to_string(),
             ));
         }
-        if two_banks && self.bank_select == 0 {
+        // A part whose banks have a block each is named by that block, so it
+        // needs no control bit for the second one. One without either would erase
+        // the first bank's sector instead of the second one's.
+        if two_banks && self.bank_select == 0 && !self.blocks_apart {
             return Err(SwdError::new(
                 "erase",
                 "this part reports two banks, and the description names no control bit \
@@ -1140,6 +1367,7 @@ impl EraseGeometry {
             bank_bytes,
             bank_sectors,
             bank_select: if two_banks { self.bank_select } else { 0 },
+            blocks_apart: two_banks && self.blocks_apart,
         })
     }
 }
@@ -1235,12 +1463,18 @@ struct EraseLayout {
     bank_sectors: u32,
     /// Control bit that names the second bank, zero when there is one bank.
     bank_select: u32,
+    /// Whether the bank is named by the register block rather than by a bit.
+    ///
+    /// A part whose second bank has its own block is selected by the block the
+    /// operation is armed on, and its sector numbers count from the first sector
+    /// of that bank (`stm32h7x.c:145-146`, `:1001`).
+    blocks_apart: bool,
 }
 
 impl EraseLayout {
     /// The sector that holds `offset`, counted from the part's flash base.
     fn sector_at(&self, offset: u32) -> Result<Sector, SwdError> {
-        let second_bank = self.bank_select != 0 && offset >= self.bank_bytes;
+        let second_bank = (self.bank_select != 0 || self.blocks_apart) && offset >= self.bank_bytes;
         let bank_start = if second_bank { self.bank_bytes } else { 0 };
         let local = offset - bank_start;
         let (number, start, size) = match self.sectors {
@@ -1286,7 +1520,11 @@ impl EraseLayout {
 
     /// Every sector of the part, in address order.
     fn sectors(&self) -> Result<Vec<Sector>, SwdError> {
-        let banks = if self.bank_select != 0 { 2 } else { 1 };
+        let banks = if self.bank_select != 0 || self.blocks_apart {
+            2
+        } else {
+            1
+        };
         let mut sectors = Vec::with_capacity((self.bank_sectors * banks) as usize);
         for bank in 0..banks {
             for index in 0..self.bank_sectors {
@@ -1585,7 +1823,7 @@ impl<'a> InternalFlash<'a> {
     /// operation is reported there rather than here.
     fn clear_flags(&mut self, registers: FlashRegisters) -> Result<(), SwdError> {
         let clear = registers.status_clear();
-        self.port.write(registers.status, clear)
+        self.port.write(registers.clear, clear)
     }
 
     /// Wait until an operation actually completes.
@@ -1690,6 +1928,7 @@ impl<'a> InternalFlash<'a> {
                 bank_bytes: 0,
                 bank_sectors: 0,
                 bank_select: 0,
+                blocks_apart: false,
             });
         };
 
@@ -1829,9 +2068,27 @@ impl<'a> InternalFlash<'a> {
             } else {
                 0
             };
-            registers.page_erase | (sector.number << CONTROL_PAGE_SHIFT) | bank
+            // The number's position, and the parallelism field, come from the
+            // register description: the blocks this driver was written for put
+            // the number at bit 3 and have no parallelism field, while an H7
+            // part's encoder decides both (`stm32h7x.c:216`, `:227`). A shift
+            // that does not fit the word would drop the number silently, so it
+            // is refused rather than masked.
+            let page = sector
+                .number
+                .checked_shl(registers.page_shift)
+                .ok_or_else(|| {
+                    SwdError::new(
+                        "erase",
+                        format!(
+                        "sector {} does not fit a control word that starts its number at bit {}",
+                        sector.number, registers.page_shift
+                    ),
+                    )
+                })?;
+            registers.page_erase | registers.psize | page | bank
         } else {
-            registers.page_erase
+            registers.page_erase | registers.psize
         };
         self.port.write(registers.control, control)?;
         if let Some(register) = address_register {
@@ -2013,7 +2270,7 @@ impl<'a> InternalFlash<'a> {
                 let mut pairs = [(0u32, 0u32); 8];
                 let mut count = 0usize;
                 if store == 0 {
-                    pairs[count] = (registers.status, registers.status_clear());
+                    pairs[count] = (registers.clear, registers.status_clear());
                     count += 1;
                 }
                 for pair in [
@@ -2798,6 +3055,8 @@ pub(crate) mod tests {
             size_reg: SIZE_REG,
             max_capacity_kb: 2048,
             sector_map: SectorMap::Uniform,
+            banks: 2,
+            blocks_apart: false,
         }
     }
 
@@ -3642,14 +3901,19 @@ mod family_tests {
     #[test]
     fn the_completion_flag_sits_where_its_own_block_puts_it() {
         // stm32f1x.c:80 EOP bit 5, stm32l4x.h:48 EOP bit 0, stm32lx.c:60 EOP
-        // bit 1, stm32h7x.c:100 EOPF bit 16. The F2 block names no flag of its
-        // own (stm32f2x.c:153): a finished operation there is one whose busy
-        // flag has cleared (:289).
+        // bit 1. The F2 block names no flag of its own (stm32f2x.c:153): a
+        // finished operation there is one whose busy flag has cleared (:289).
+        //
+        // The H7 controller names none either, and for the same reason: its
+        // parts report a finished operation by clearing the queue-busy bit
+        // (stm32h7x.c:104, waited on at :389-402). The one H7 family that does
+        // latch a flag is the H7R/S one, EOPF at bit 16 (:100), and that bit is
+        // its own rather than the controller's: it is carried by the family.
         assert_eq!(Stm32Controller::F1.completion_bit(), 1 << 5);
         assert_eq!(Stm32Controller::F2.completion_bit(), 0);
         assert_eq!(Stm32Controller::Lx.completion_bit(), 1 << 1);
         assert_eq!(Stm32Controller::L4.completion_bit(), 1 << 0);
-        assert_eq!(Stm32Controller::H7.completion_bit(), 1 << 16);
+        assert_eq!(Stm32Controller::H7.completion_bit(), 0);
     }
 
     #[test]
@@ -4220,6 +4484,16 @@ mod record_equivalence_tests {
             optr_dual_bit_clear: false,
             dual_above_kb: 0,
             sector_uniform: true,
+            control_encoded: false,
+            cr_start_bit: 0,
+            cr_page_shift: 0,
+            cr_completion_bit: 0,
+            cr_psize: 0,
+            cr_program: 0,
+            regs_key: 0,
+            regs_status: 0,
+            regs_control: 0,
+            regs_clear: 0,
         }
     }
 
@@ -4534,5 +4808,234 @@ mod second_bank_tests {
         let error = outcome.expect_err("the run ends in the other bank");
         assert!(error.detail.contains("crosses"), "{error}");
         assert!(writes.is_empty(), "no write reached the part: {writes:X?}");
+    }
+}
+
+#[cfg(test)]
+mod control_word_tests {
+    use super::tests::FakePort;
+    use super::*;
+
+    /// The numbers a part whose encoder leaves the parallelism field and the
+    /// start bit where the driver put them carries: the sector number is the
+    /// only thing that moves, to bit 8 (`stm32h7x.c:214-217`).
+    fn keeps_the_parallelism_field() -> FamilyControl {
+        FamilyControl {
+            start_bit: 7,
+            page_shift: 8,
+            psize: 0x30,
+            completion_bit: 0,
+            program: 0x32,
+            key: 0x04,
+            status: 0x10,
+            control: 0x0C,
+            clear: 0x14,
+        }
+    }
+
+    /// The numbers a part whose encoder masks the parallelism field out and
+    /// shifts the start bit down with it carries: the number starts at bit 6
+    /// (`stm32h7x.c:219-228`). Its block reports through `ISR` at `0x24` and
+    /// acknowledges its flags at `0x28` (`:71`, `:74`), and it is the part that
+    /// latches an end-of-operation flag, `EOPF` at bit 16 (`:100`).
+    fn drops_the_parallelism_field() -> FamilyControl {
+        FamilyControl {
+            start_bit: 5,
+            page_shift: 6,
+            psize: 0,
+            completion_bit: 16,
+            program: 0x02,
+            key: 0x04,
+            status: 0x24,
+            control: 0x10,
+            clear: 0x28,
+        }
+    }
+
+    /// A family of the controller that computes its word, as the table carries
+    /// one: one bank of 128 KiB sectors for the first part, and the numbers the
+    /// part needs.
+    fn family(control: FamilyControl, banks: u32, offset: u32, page: u32) -> FlashFamily {
+        // The part's own error set: the blocks that report through ISR name a
+        // wider one (stm32h7x.c:118-119), and the mask an acknowledge writes
+        // back is built from it.
+        let error = if control.completion_bit == 0 {
+            0x07EE_0000
+        } else {
+            0x1F3E_0000
+        };
+        FlashFamily::from_numbers(
+            Some(4),
+            Some(0x5200_2000),
+            Some(32),
+            Some(0x04),
+            Some(error),
+            Some(0x04),
+        )
+        .expect("the H7 controller")
+        .with_banks(FamilyBanks {
+            page_single: page,
+            page_dual: page,
+            banks,
+            regs_base_dual_offset: offset,
+            size_reg: 0x1FF1_E880,
+            max_capacity_kb: 2048,
+            option: None,
+            bank_select: 0,
+            sector_uniform: true,
+        })
+        .expect("the entry is complete")
+        .with_control(control)
+    }
+
+    /// The control words one erase wrote, in order.
+    fn control_words(writes: &[(u32, u32)], at: u32) -> Vec<u32> {
+        writes
+            .iter()
+            .filter(|(address, _)| *address == at)
+            .map(|(_, value)| *value)
+            .collect()
+    }
+
+    #[test]
+    fn the_part_that_keeps_the_field_writes_sector_and_start_at_bit_eight_and_seven() {
+        // The whole word, not its shape: SER|PSIZE_64 with the sector number at
+        // bit 8 for the select, and the same word plus STRT at bit 7 for the
+        // start (`stm32h7x.c:611-618`, built by `:214-217`).
+        let family = family(keeps_the_parallelism_field(), 1, 0, 131_072);
+        let port = FakePort::default();
+        port.start_locked();
+        let (outcome, writes) = port.run_with(family.registers(), 131_072, |flash| {
+            flash.erase_page(0x0800_0000 + 5 * 131_072)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(
+            control_words(&writes, 0x5200_200C),
+            vec![0x0000_0534, 0x0000_05B4, 0]
+        );
+        // The flags are acknowledged at the block's clear register, and the wait
+        // polls the status register: the two are not the same register on this
+        // controller (`stm32h7x.c:54`, `:56`).
+        assert!(writes.contains(&(0x5200_2014, 0x07EE_0000)), "{writes:X?}");
+        assert_eq!(
+            writes.iter().filter(|(at, _)| *at == 0x5200_2010).count(),
+            0,
+            "the classic status register is not written: {writes:X?}"
+        );
+        assert!(
+            port.reads().contains(&0x5200_2010),
+            "the wait reads the status register: {:X?}",
+            port.reads()
+        );
+    }
+
+    #[test]
+    fn the_part_that_drops_the_field_writes_sector_and_start_at_bit_six_and_five() {
+        // The other encoder: the same request, a different word. PSIZE_64 is
+        // masked out of it and STRT comes down to bit 5, which puts the sector
+        // number at bit 6 (`stm32h7x.c:219-228`).
+        let family = family(drops_the_parallelism_field(), 1, 0, 8192);
+        let port = FakePort::default();
+        port.start_locked();
+        let (outcome, writes) = port.run_with(family.registers(), 8192, |flash| {
+            flash.erase_page(0x0800_0000 + 5 * 8192)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        // SER | 5 << 6, then the same word plus STRT at bit 5.
+        assert_eq!(
+            control_words(&writes, 0x5200_2010),
+            vec![0x0000_0144, 0x0000_0164, 0]
+        );
+        // This block acknowledges its flags at 0x28, and the mask it acknowledges
+        // includes EOPF: complete and error are both written back there
+        // (`stm32h7x.c:71`, `:414`).
+        assert_eq!(
+            control_words(&writes, 0x5200_2028),
+            vec![0x1F3F_0000],
+            "{writes:X?}"
+        );
+        // The wait polls `ISR` at 0x24, not the register the classic block uses.
+        // That register is this part's control register here, so it is read once
+        // to see whether the block is locked and not polled.
+        assert!(port.reads().contains(&0x5200_2024), "{:X?}", port.reads());
+        assert_eq!(
+            port.reads().iter().filter(|at| **at == 0x5200_2010).count(),
+            2,
+            "the control register is read twice, for the two unlock checks: {:X?}",
+            port.reads()
+        );
+    }
+
+    #[test]
+    fn the_part_that_latches_completion_is_waited_on_at_its_own_bit() {
+        // The two parts differ in how the wait ends: one latches EOPF at bit 16
+        // (`stm32h7x.c:100`), the other reports a finished operation by clearing
+        // its queue-busy flag (`:394`).
+        let latched = family(drops_the_parallelism_field(), 1, 0, 8192).registers();
+        assert_eq!(latched.completion_bit, 1 << 16);
+        assert_eq!(latched.status_clear(), 0x1F3F_0000);
+
+        let cleared = family(keeps_the_parallelism_field(), 1, 0, 131_072).registers();
+        assert_eq!(cleared.completion_bit, 0);
+        assert_eq!(cleared.busy_mask, 0x04);
+    }
+
+    #[test]
+    fn a_part_whose_banks_have_a_block_each_numbers_from_that_banks_first_sector() {
+        // The second bank is selected by the block the operation is armed on
+        // (`stm32h7x.c:145-146`, `:906-909`), and its sector number counts from
+        // that bank's first sector (`:1001`), so the word written there is the
+        // first sector's, not the ninth one's.
+        let family = family(keeps_the_parallelism_field(), 2, 0x100, 131_072);
+        let bank = family
+            .second_bank()
+            .expect("the family describes its second bank")
+            .expect("the part presents two banks");
+        let geometry = family
+            .erase_geometry()
+            .expect("the description is complete")
+            .expect("a two bank part whose blocks are apart is a described erase");
+
+        let port = FakePort::default();
+        port.start_locked();
+        // The part reports its capacity, which is where the erase unit comes
+        // from on a description that carries a geometry.
+        port.set_word(family.size_reg & !3, 2048);
+        let (outcome, writes) =
+            port.run_with_bank(family.registers(), Some(bank), 131_072, |flash| {
+                flash.set_erase_geometry(Some(geometry));
+                flash.erase_page(0x0810_0000)
+            });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        // The second block's control register, with the number of the sector in
+        // that bank rather than of the sector in the part.
+        assert_eq!(
+            control_words(&writes, 0x5200_210C),
+            vec![0x0000_0034, 0x0000_00B4, 0]
+        );
+        assert!(
+            port.reads().contains(&0x5200_2110),
+            "the wait reads the second block's status: {:X?}",
+            port.reads()
+        );
+    }
+
+    #[test]
+    fn the_control_word_of_a_family_reaches_the_registers_the_operation_uses() {
+        // The numbers only matter if the erase path sees them, so this is the
+        // description built from a family rather than the numbers on their own.
+        let registers = family(drops_the_parallelism_field(), 1, 0, 8192).registers();
+        assert_eq!(registers.start_bit, 1 << 5);
+        assert_eq!(registers.page_shift, 6);
+        assert_eq!(registers.psize, 0);
+        assert_eq!(registers.program_select, 0x02);
+        assert_eq!(registers.key, 0x5200_2004);
+        assert_eq!(registers.status, 0x5200_2024);
+        assert_eq!(registers.control, 0x5200_2010);
+        assert_eq!(registers.clear, 0x5200_2028);
+        // The page is named in the control register, and there is no address
+        // register, which is what the erase path acts on.
+        assert!(registers.page_in_control);
+        assert!(registers.address.is_none());
     }
 }

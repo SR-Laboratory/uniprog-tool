@@ -62,8 +62,7 @@ const familyMissing = (entry) => {
   }
   if (entry.optr_dual_bit_small !== undefined && entry.optr_dual_bit === undefined) {
     missing.push('optr_dual_bit')
-  }
-  if (entry.optr_dual_bit_clear !== undefined && typeof entry.optr_dual_bit_clear !== 'boolean') {
+  }  if (entry.optr_dual_bit_clear !== undefined && typeof entry.optr_dual_bit_clear !== 'boolean') {
     missing.push('optr_dual_bit_clear(true|false)')
   }
   if (entry.sector_map !== undefined && !['uniform', 'f4_pattern'].includes(entry.sector_map)) {
@@ -82,14 +81,37 @@ const familyMissing = (entry) => {
   if (entry.page_source !== undefined && !['family', 'model'].includes(entry.page_source)) {
     missing.push('page_source(=family|model)')
   }
-  // A second register block is a byte above the first one's base in the record,
-  // so a family that names a wider offset describes a block the reader would
-  // truncate. It also only means something on a part with two banks: with one
-  // there is no second block for it to move.
+  // A family whose controller builds the whole control word per part has to
+  // carry every position the word is built from: the start bit, the bit the
+  // sector number begins at, and the offsets of the block that part presents.
+  // A zero there is not something the part has, so it is a missing number
+  // rather than a described one.
+  if (entry.cr_start_bit !== undefined) {
+    for (const field of [
+      'cr_start_bit',
+      'cr_page_shift',
+      'regs_key',
+      'regs_status',
+      'regs_control',
+      'regs_clear',
+    ]) {
+      if (Number(entry[field] ?? 0) === 0) missing.push(field)
+    }
+  } else if (
+    ['cr_page_shift', 'cr_psize', 'cr_program', 'regs_key', 'regs_status'].some(
+      (field) => entry[field] !== undefined,
+    )
+  ) {
+    missing.push('cr_start_bit')
+  }
+  // A second register block's distance is a word of its own in the mask segment
+  // (the record's spare byte keeps the low eight bits), so a family that names
+  // one wider than that is still described whole. It also only means something
+  // on a part with two banks: with one there is no second block for it to move.
   if (entry.regs_base_dual_offset !== undefined) {
     const offset = Number(entry.regs_base_dual_offset)
-    if (!Number.isInteger(offset) || offset <= 0 || offset > 0xff) {
-      missing.push('regs_base_dual_offset(=1..255)')
+    if (!Number.isInteger(offset) || offset <= 0 || offset > 0xffff) {
+      missing.push('regs_base_dual_offset(=1..65535)')
     }
     if (Number(entry.banks ?? 1) < 2) missing.push('banks(>=2 with regs_base_dual_offset)')
   }
@@ -219,7 +241,8 @@ function collectEntries() {
             ((entry.banks ?? 1) > 1 ? 2 : 0) |
             (entry.banks_runtime ? 4 : 0) |
             (entry.page_source === 'model' ? 8 : 0) |
-            (entry.verified_on_hardware === true ? 16 : 0),
+            (entry.verified_on_hardware === true ? 16 : 0) |
+            (entry.cr_start_bit !== undefined ? 32 : 0),
           page: Number(entry.page ?? 0),
           pageDual: Number(entry.page_dual ?? entry.page ?? 0),
           regsBase: Number(entry.regs_base ?? 0),
@@ -238,6 +261,19 @@ function collectEntries() {
           crBker: Number(entry.cr_bker ?? 0),
           maxFlashKb: Number(entry.max_flash_kb ?? 0),
           sectorUniform: entry.sector_map !== 'f4_pattern',
+          // A family whose controller computes the whole control word says so
+          // with the positions the word is built from; the record's flags byte
+          // carries the claim, and the numbers travel in the mask segment.
+          controlEncoded: entry.cr_start_bit !== undefined,
+          crStartBit: Number(entry.cr_start_bit ?? 0),
+          crPageShift: Number(entry.cr_page_shift ?? 0),
+          crCompletionBit: Number(entry.cr_completion_bit ?? 0),
+          crPsize: Number(entry.cr_psize ?? 0),
+          crProgram: Number(entry.cr_program ?? 0),
+          regsKey: Number(entry.regs_key ?? 0),
+          regsStatus: Number(entry.regs_status ?? 0),
+          regsControl: Number(entry.regs_control ?? 0),
+          regsClear: Number(entry.regs_clear ?? 0),
         }
         if (missing.length === 0) familyRecords.push(record)
         if (missing.length > 0) {
@@ -290,8 +326,8 @@ const CONTROLLER_CODE = { f1: 0, f2: 1, lx: 2, l4: 3, h7: 4 }
 // register, the bits that select the two-bank arrangement and the control bit
 // that names the second bank, and does not move any offset it already had.
 const MASK_MAGIC = 0x4b534d46
-const MASK_VERSION = 3
-const MASK_ENTRY_SIZE = 32
+const MASK_VERSION = 4
+const MASK_ENTRY_SIZE = 52
 const MASK_FOOTER_SIZE = 16
 
 function encodeFamilies(families) {
@@ -331,6 +367,32 @@ function encodeFamilies(families) {
         ((family.dualAboveKb ?? 0) << 17),
       maskAt + 28,
     )
+    // How the part builds the control word, for a family whose controller
+    // computes it rather than exposing fixed bits: three bit positions in one
+    // word, the parallelism field and the programming word in one each, and the
+    // four offsets of the block the part presents in the last one. A family
+    // that describes none of it writes zeroes, which the runtime reads as no
+    // description rather than as a start bit at position zero.
+    masks.writeUInt32LE(
+      ((family.crStartBit ?? 0) & 0xff) |
+        (((family.crPageShift ?? 0) & 0xff) << 8) |
+        (((family.crCompletionBit ?? 0) & 0xff) << 16),
+      maskAt + 32,
+    )
+    masks.writeUInt32LE((family.crPsize ?? 0) >>> 0, maskAt + 36)
+    masks.writeUInt32LE((family.crProgram ?? 0) >>> 0, maskAt + 40)
+    masks.writeUInt32LE(
+      (((family.regsKey ?? 0) & 0xff) |
+        ((family.regsStatus ?? 0) << 8) |
+        ((family.regsControl ?? 0) << 16) |
+        ((family.regsClear ?? 0) << 24)) >>>
+        0,
+      maskAt + 44,
+    )
+    // The second bank's distance travels whole: the record's spare byte holds
+    // the low eight bits, which is not enough for a block that sits 0x100 above
+    // the first one.
+    masks.writeUInt32LE((family.regsBaseDualOffset ?? 0) >>> 0, maskAt + 48)
   })
   const maskFooter = Buffer.alloc(MASK_FOOTER_SIZE)
   maskFooter.writeUInt32LE(MASK_MAGIC, 0)

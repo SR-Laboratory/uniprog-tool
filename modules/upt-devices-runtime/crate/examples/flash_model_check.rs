@@ -28,7 +28,8 @@ use std::process::ExitCode;
 
 use upt_chipdb::{Chiplib, FamilyRecord};
 use upt_devices::stm32_flash::{
-    BankOption, FamilyBanks, FlashFamily, FlashRegisters, InternalFlash, Stm32Controller,
+    BankOption, FamilyBanks, FamilyControl, FlashFamily, FlashRegisters, InternalFlash,
+    Stm32Controller,
 };
 use upt_devices::target::{SwdError, TargetAccess};
 
@@ -326,21 +327,29 @@ impl Part {
             } else {
                 control
             };
-            let number = (field >> 3) & 0xFFF;
-            let bank = if bank_bit { 1 } else { 0 };
-            let local = if separate {
+            // Where the number starts is the block's, not a fixed bit: the
+            // blocks this model was written for put it at bit 3, and the H7
+            // parts move it to 6 or 8 with the rest of the word
+            // (`stm32h7x.c:216`, `:227`).
+            let number = (field >> registers.page_shift) & 0xFFF;
+            // A part whose banks have a block each names the bank by the block
+            // that armed the operation, and its number counts from that bank's
+            // first sector: the two bases are how the reference selects it
+            // (`stm32h7x.c:145-146`, `:906-909`).
+            let by_block = self.blocks.len() > 1 && self.bank_select == 0;
+            let bank = if by_block {
+                index as u32
+            } else if bank_bit || number >= self.sectors_per_bank() {
+                1
+            } else {
+                0
+            };
+            let local = if by_block || separate || number < self.sectors_per_bank() {
                 number
-            } else if number >= self.sectors_per_bank() {
+            } else {
                 // The bank is part of the number: the second bank's sectors
                 // restart at zero above the first bank's last one.
                 number - self.sectors_per_bank()
-            } else {
-                number
-            };
-            let bank = if number >= self.sectors_per_bank() && !separate {
-                1
-            } else {
-                bank
             };
             match self.sector(bank, local) {
                 Some(sector) => Some(sector),
@@ -581,8 +590,12 @@ impl TargetAccess for Part {
             }
             return Ok(());
         }
-        if let Some(index) = self.block_at(address, |registers| registers.status) {
+        if let Some(index) = self.block_at(address, |registers| registers.clear) {
             // The completion and error flags are cleared by writing them back.
+            // Which register takes that write is the block's: every block this
+            // model described before the H7 parts clears through its status
+            // register, and the H7 blocks answer at `ICR/CCR` instead
+            // (`stm32h7x.c:56`, `:71`, written at `:414`).
             let block = &mut self.blocks[index];
             block.status &= !(value & (block.completion() | block.registers.error_mask));
             return Ok(());
@@ -793,7 +806,7 @@ fn describe(library: &Chiplib, record: &FamilyRecord) -> Result<Description, Str
             page_single: page,
             page_dual,
             banks: if record.two_banks() { 2 } else { 1 },
-            regs_base_dual_offset: u32::from(record.regs_base_dual_offset),
+            regs_base_dual_offset: record.regs_base_dual_offset,
             size_reg: record.size_reg,
             max_capacity_kb: capacity_kb,
             option,
@@ -801,6 +814,25 @@ fn describe(library: &Chiplib, record: &FamilyRecord) -> Result<Description, Str
             sector_uniform: record.sector_uniform,
         })
         .map_err(|error| error.to_string())?;
+    // A family whose controller computes the whole control word hands the
+    // positions it is built from to the driver. The record carries them, and a
+    // family that does not carry them is driven by the controller's fixed bits,
+    // which is what every family but the parts that compute one does.
+    let family = if record.control_encoded {
+        family.with_control(FamilyControl {
+            start_bit: record.cr_start_bit,
+            page_shift: record.cr_page_shift,
+            psize: record.cr_psize,
+            completion_bit: record.cr_completion_bit,
+            program: record.cr_program,
+            key: record.regs_key,
+            status: record.regs_status,
+            control: record.regs_control,
+            clear: record.regs_clear,
+        })
+    } else {
+        family
+    };
     Ok(Description {
         family,
         page,
@@ -874,12 +906,16 @@ fn part(description: &Description) -> Part {
     if two_banks {
         let offset = description.family.regs_base_dual_offset;
         if offset != 0 {
-            let second = FlashRegisters::from_numbers(
+            // The second block is the same family's, so it builds its control
+            // word the same way: a block that lost the description would arm
+            // no operation at all, and the wait on it would never finish.
+            let second = FlashRegisters::from_family_numbers(
                 description.family.controller,
                 description.family.regs_base + offset,
                 description.family.sr_bsy_mask,
                 description.family.sr_error_mask,
                 description.family.cr_page_erase,
+                description.family.control,
             );
             part.blocks.push(Block::new(second));
         }

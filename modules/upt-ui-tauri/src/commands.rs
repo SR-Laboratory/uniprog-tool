@@ -1653,7 +1653,7 @@ fn sidecar_family(record: &chiplib::FamilyRecord) -> upt_hal::FlashFamily {
         controller: record.controller,
         regs_base: record.regs_base,
         banks: if record.two_banks() { 2 } else { 1 },
-        regs_base_dual_offset: u32::from(record.regs_base_dual_offset),
+        regs_base_dual_offset: record.regs_base_dual_offset,
         block: u32::from(record.block),
         sr_bsy_mask: record.sr_bsy_mask,
         sr_error_mask: record.sr_error_mask,
@@ -1855,6 +1855,18 @@ mod flash_route_tests {
             dual_above_kb: 0,
             optr_dual_bit_clear: false,
             sector_uniform: false,
+            // The controller this description names exposes fixed bits, so the
+            // family describes no control word of its own.
+            control_encoded: false,
+            cr_start_bit: 0,
+            cr_page_shift: 0,
+            cr_completion_bit: 0,
+            cr_psize: 0,
+            cr_program: 0,
+            regs_key: 0,
+            regs_status: 0,
+            regs_control: 0,
+            regs_clear: 0,
         };
         // The series no longer decides: a complete description of the controller
         // the driver implements is routed even from a series that was never

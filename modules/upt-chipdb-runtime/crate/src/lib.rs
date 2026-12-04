@@ -22,12 +22,15 @@ const MASK_MAGIC: u32 = 0x4b53_4d46;
 /// says, and the polarity of the option bit, in the word the second layout kept
 /// free; no offset moved, and a file without them reads as no table rather than
 /// as one whose capacities are zero.
-const MASK_VERSION: u32 = 3;
-/// Eight words per family: busy, error, page erase, mass erase, the address of
+const MASK_VERSION: u32 = 4;
+/// Twelve words per family: busy, error, page erase, mass erase, the address of
 /// the option register, the two bits that select the two-bank arrangement, the
-/// control bit that names the second bank, and one word holding the family's
-/// largest capacity and the rule that reads the option word.
-const MASK_ENTRY_SIZE: usize = 32;
+/// control bit that names the second bank, one word holding the family's
+/// largest capacity and the rule that reads the option word, the three bit
+/// positions that describe how the family's part builds its control word, the
+/// parallelism field and the control word for programming, and the four offsets
+/// of the block the family's part presents.
+const MASK_ENTRY_SIZE: usize = 52;
 /// Magic, byte length, count and the segment's own version.
 const MASK_FOOTER_SIZE: usize = 16;
 
@@ -39,6 +42,17 @@ const MASK_FOOTER_SIZE: usize = 16;
 /// offset moved, and a record written before the claim read a zero, which is the
 /// answer for a family nobody has checked rather than a second kind of gap.
 pub const FLAG_VERIFIED_ON_HARDWARE: u8 = 0b0001_0000;
+
+/// Bit of [`FamilyRecord::flags`] that says the family describes its own control
+/// word.
+///
+/// The controller that computes a word per part (`4`) cannot be driven through
+/// fixed bits, and the word's shape differs between its parts, so a family of
+/// that controller carries the positions in the mask segment. The bit is what
+/// says the numbers there are a description rather than a row of zeroes: a
+/// family whose controller exposes fixed bits leaves it clear, and the segment's
+/// words for it read as nothing described.
+pub const FLAG_CONTROL_ENCODED: u8 = 0b0010_0000;
 
 /// One family's flash controller parameters, as the library carries them.
 ///
@@ -63,7 +77,7 @@ pub struct FamilyRecord {
     /// block each carries the distance between the two here, and the operation
     /// path refuses an address in the second bank of a family that names
     /// neither.
-    pub regs_base_dual_offset: u8,
+    pub regs_base_dual_offset: u32,
     pub size_reg: u32,
     pub block: u16,
     /// Status bits that are set while the controller is working.
@@ -107,6 +121,32 @@ pub struct FamilyRecord {
     /// False for a family whose erase unit is a stepped sector map: `page` is
     /// the smallest sector there, not the unit the address is divided by.
     pub sector_uniform: bool,
+    /// Whether the numbers below describe the family's control word.
+    ///
+    /// True for a family whose controller computes the whole word per part,
+    /// which is the controller the driver cannot express with fixed bits. False
+    /// is the answer for every family whose controller exposes them, and for
+    /// every record written before the description existed.
+    pub control_encoded: bool,
+    /// Bit position that starts an operation in the family's control word.
+    pub cr_start_bit: u8,
+    /// Bit position the sector number starts at in that word.
+    pub cr_page_shift: u8,
+    /// Status bit that reports a finished operation, zero where the block
+    /// reports it by clearing a busy flag.
+    pub cr_completion_bit: u8,
+    /// Parallelism bits the word carries, zero where the encoding drops them.
+    pub cr_psize: u32,
+    /// The whole control word that selects programming.
+    pub cr_program: u32,
+    /// Offset of the family's key register from its register base.
+    pub regs_key: u8,
+    /// Offset of the status register the wait reads.
+    pub regs_status: u8,
+    /// Offset of the control register the erase writes.
+    pub regs_control: u8,
+    /// Offset of the register the latched flags are written back to.
+    pub regs_clear: u8,
 }
 
 impl FamilyRecord {
@@ -198,6 +238,31 @@ impl FamilyRecord {
         if self.optr_dual_bit != 0 && self.max_flash_kb == 0 {
             missing.push("max_flash_kb");
         }
+        // A family that says it describes its own control word has to carry the
+        // positions that make one. Each of them is a number the word is built
+        // from, and a zero there is not a bit the part has: a start bit at
+        // position zero, a sector number at position zero and a register at the
+        // block's base are not descriptions of anything this driver can drive.
+        if self.control_encoded {
+            if self.cr_start_bit == 0 {
+                missing.push("cr_start_bit");
+            }
+            if self.cr_page_shift == 0 {
+                missing.push("cr_page_shift");
+            }
+            if self.regs_key == 0 {
+                missing.push("regs_key");
+            }
+            if self.regs_status == 0 {
+                missing.push("regs_status");
+            }
+            if self.regs_control == 0 {
+                missing.push("regs_control");
+            }
+            if self.regs_clear == 0 {
+                missing.push("regs_clear");
+            }
+        }
         missing
     }
 
@@ -264,7 +329,7 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
                 file[at + offset + 3],
             ])
         };
-        let [sr_bsy_mask, sr_error_mask, cr_page_erase, cr_mass_erase, optr_reg, bits, cr_bker, option_rule] =
+        let [sr_bsy_mask, sr_error_mask, cr_page_erase, cr_mass_erase, optr_reg, bits, cr_bker, option_rule, encoding, cr_psize, cr_program, offsets, dual_offset] =
             *mask;
         out.push(FamilyRecord {
             device_id: String::from_utf8_lossy(&raw_id[..end]).into_owned(),
@@ -273,7 +338,11 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
             page: word(20),
             page_dual: word(24),
             regs_base: word(28),
-            regs_base_dual_offset: file[at + 19],
+            // The full distance travels in the mask segment: the record's
+            // spare byte keeps the low eight bits, where it has always been,
+            // and a part whose second block sits further above the first one
+            // than that can still describe it.
+            regs_base_dual_offset: dual_offset,
             size_reg: word(32),
             block: u16::from_le_bytes([file[at + 36], file[at + 37]]),
             sr_bsy_mask,
@@ -290,6 +359,16 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
             // Byte 18 is the record's own spare slot; the code is 0 for one
             // erase unit and 1 for the stepped sector map.
             sector_uniform: file[at + 18] == 0,
+            control_encoded: file[at + 17] & FLAG_CONTROL_ENCODED != 0,
+            cr_start_bit: encoding as u8,
+            cr_page_shift: (encoding >> 8) as u8,
+            cr_completion_bit: (encoding >> 16) as u8,
+            cr_psize,
+            cr_program,
+            regs_key: offsets as u8,
+            regs_status: (offsets >> 8) as u8,
+            regs_control: (offsets >> 16) as u8,
+            regs_clear: (offsets >> 24) as u8,
         });
     }
     out
@@ -301,7 +380,7 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
 /// it existed has nothing there and this returns `None`. The entry count and the
 /// segment version both have to match what this reader expects: a segment that
 /// disagrees with the table it precedes describes some other table.
-fn parse_family_masks(file: &[u8], table_start: usize, count: usize) -> Option<Vec<[u32; 8]>> {
+fn parse_family_masks(file: &[u8], table_start: usize, count: usize) -> Option<Vec<[u32; 13]>> {
     let footer_at = table_start.checked_sub(MASK_FOOTER_SIZE)?;
     let footer = &file[footer_at..table_start];
     let word = |offset: usize| {
@@ -341,6 +420,11 @@ fn parse_family_masks(file: &[u8], table_start: usize, count: usize) -> Option<V
             word(20),
             word(24),
             word(28),
+            word(32),
+            word(36),
+            word(40),
+            word(44),
+            word(48),
         ]);
     }
     Some(out)
@@ -1997,6 +2081,16 @@ mod family_table_tests {
                         0
                     }
                     | (record.dual_above_kb << 17),
+                u32::from(record.cr_start_bit)
+                    | (u32::from(record.cr_page_shift) << 8)
+                    | (u32::from(record.cr_completion_bit) << 16),
+                record.cr_psize,
+                record.cr_program,
+                u32::from(record.regs_key)
+                    | (u32::from(record.regs_status) << 8)
+                    | (u32::from(record.regs_control) << 16)
+                    | (u32::from(record.regs_clear) << 24),
+                record.regs_base_dual_offset,
             ] {
                 masks.extend_from_slice(&mask.to_le_bytes());
             }
@@ -2012,9 +2106,19 @@ mod family_table_tests {
             let id = record.device_id.as_bytes();
             raw[..id.len()].copy_from_slice(id);
             raw[16] = record.controller;
-            raw[17] = record.flags;
+            // The claim that a control word is described travels in a flag of
+            // its own, so the encoder derives it from the field: the two have to
+            // agree or a record would read back with a flag nobody set.
+            raw[17] = (record.flags & !FLAG_CONTROL_ENCODED)
+                | if record.control_encoded {
+                    FLAG_CONTROL_ENCODED
+                } else {
+                    0
+                };
             raw[18] = u8::from(!record.sector_uniform);
-            raw[19] = record.regs_base_dual_offset;
+            // The record's spare byte keeps the low eight bits of the second
+            // block's distance; the mask segment carries the whole number.
+            raw[19] = record.regs_base_dual_offset as u8;
             raw[20..24].copy_from_slice(&record.page.to_le_bytes());
             raw[24..28].copy_from_slice(&record.page_dual.to_le_bytes());
             raw[28..32].copy_from_slice(&record.regs_base.to_le_bytes());
@@ -2032,7 +2136,7 @@ mod family_table_tests {
         FamilyRecord {
             device_id: "450".into(),
             controller: 4,
-            flags: 0b0011,
+            flags: 0b0010_0011,
             page: 131_072,
             page_dual: 65_536,
             regs_base: 0x5200_2000,
@@ -2051,6 +2155,16 @@ mod family_table_tests {
             optr_dual_bit_clear: false,
             dual_above_kb: 0,
             sector_uniform: true,
+            control_encoded: true,
+            cr_start_bit: 7,
+            cr_page_shift: 8,
+            cr_completion_bit: 0,
+            cr_psize: 0x0000_0030,
+            cr_program: 0x0000_0032,
+            regs_key: 0x04,
+            regs_status: 0x10,
+            regs_control: 0x0C,
+            regs_clear: 0x14,
         }
     }
 
@@ -2098,6 +2212,52 @@ mod family_table_tests {
         assert_eq!(parsed.len(), 1);
         assert!(!parsed[0].verified_on_hardware());
         assert_eq!(parsed[0], record);
+    }
+
+    #[test]
+    fn the_control_word_positions_survive_the_round_trip() {
+        // The positions a part's control word is built from, and the block that
+        // presents them, travel in the mask segment rather than in the record.
+        // The second block's distance is one of them, and it is wider than the
+        // record's spare byte: the largest part of this controller puts it 0x100
+        // above the first block, which a byte cannot carry.
+        let mut record = sample();
+        record.cr_start_bit = 5;
+        record.cr_page_shift = 6;
+        record.cr_completion_bit = 16;
+        record.cr_psize = 0;
+        record.cr_program = 0x02;
+        record.regs_status = 0x24;
+        record.regs_control = 0x10;
+        record.regs_clear = 0x28;
+        record.regs_base_dual_offset = 0x100;
+        let parsed = parse_families(&tail(&[record.clone()]));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0], record);
+        assert_eq!(parsed[0].regs_base_dual_offset, 0x100);
+        assert_eq!(parsed[0].cr_page_shift, 6);
+        assert_eq!(parsed[0].cr_completion_bit, 16);
+    }
+
+    #[test]
+    fn a_record_without_a_control_word_reads_as_none_described() {
+        // The flag is what says the numbers are a description rather than a row
+        // of zeroes: a family whose controller exposes fixed bits carries none.
+        let mut record = sample();
+        record.flags &= !FLAG_CONTROL_ENCODED;
+        record.control_encoded = false;
+        record.cr_start_bit = 0;
+        record.cr_page_shift = 0;
+        record.cr_completion_bit = 0;
+        record.cr_psize = 0;
+        record.cr_program = 0;
+        record.regs_key = 0;
+        record.regs_status = 0;
+        record.regs_control = 0;
+        record.regs_clear = 0;
+        let parsed = parse_families(&tail(&[record.clone()]));
+        assert_eq!(parsed[0], record);
+        assert!(!parsed[0].control_encoded);
     }
 
     #[test]
@@ -2300,6 +2460,16 @@ mod family_completeness_tests {
             optr_dual_bit_clear: false,
             dual_above_kb: 0,
             sector_uniform: true,
+            control_encoded: false,
+            cr_start_bit: 0,
+            cr_page_shift: 0,
+            cr_completion_bit: 0,
+            cr_psize: 0,
+            cr_program: 0,
+            regs_key: 0,
+            regs_status: 0,
+            regs_control: 0,
+            regs_clear: 0,
         }
     }
 
@@ -2307,6 +2477,29 @@ mod family_completeness_tests {
     fn a_filled_record_has_nothing_missing() {
         assert!(complete().is_complete());
         assert!(complete().missing_fields().is_empty());
+    }
+
+    #[test]
+    fn a_family_that_claims_a_control_word_is_held_to_its_positions() {
+        // The claim without the numbers is half a description: a start bit at
+        // position zero, a sector number at position zero and a register at the
+        // block's base are not things the part has, so each is named.
+        let mut record = complete();
+        record.control_encoded = true;
+        let missing = record.missing_fields();
+        for field in [
+            "cr_start_bit",
+            "cr_page_shift",
+            "regs_key",
+            "regs_status",
+            "regs_control",
+            "regs_clear",
+        ] {
+            assert!(missing.contains(&field), "{field} is named: {missing:?}");
+        }
+        // The completion bit is not on that list: a block that latches no flag
+        // says so with a zero, which is a description rather than a gap.
+        assert!(!missing.contains(&"cr_completion_bit"), "{missing:?}");
     }
 
     #[test]
