@@ -1669,6 +1669,42 @@ fn sidecar_family(record: &chiplib::FamilyRecord) -> upt_hal::FlashFamily {
         dual_above_kb: record.dual_above_kb,
         cr_bker: record.cr_bker,
         sector_uniform: record.sector_uniform,
+        // The library files each family under its device id in hex, and the
+        // sidecar names the family by that id in its log. An id it cannot read
+        // as a number describes no family this path can name, and a zero is
+        // then all that is left to say about it.
+        device_id: u32::from_str_radix(record.device_id.trim(), 16).unwrap_or(0),
+        verified_on_hardware: record.verified_on_hardware(),
+    }
+}
+
+/// What an internal-flash erase or program reports back to the caller.
+///
+/// The message is the line the caller shows and stays exactly what it was; the
+/// flag says whether the family the operation was described by has been checked
+/// on a part. It is a report rather than a gate: an unverified family is erased
+/// and programmed through the same sequence as a verified one, and the flag is
+/// what lets the caller say which of the two it just did.
+#[derive(Debug, Clone, Serialize)]
+struct SwdFlashReport {
+    message: String,
+    /// Whether the family was checked on a part.
+    ///
+    /// False when the operation carried no description: nothing then claimed the
+    /// numbers were checked, and a plain false reports that absence rather than
+    /// inventing a verification nobody recorded. It is a bool rather than an
+    /// `Option` because the question the caller asks is a yes/no one, and for a
+    /// part nobody described the answer to "was this verified?" is no.
+    verified_on_hardware: bool,
+}
+
+impl SwdFlashReport {
+    /// A report for an operation that acted on `family`, when it named one.
+    fn new(message: String, family: Option<&chiplib::FamilyRecord>) -> Self {
+        Self {
+            message,
+            verified_on_hardware: family.is_some_and(|record| record.verified_on_hardware()),
+        }
     }
 }
 
@@ -1842,6 +1878,53 @@ mod flash_route_tests {
     }
 }
 
+#[cfg(test)]
+mod flash_report_tests {
+    use super::SwdFlashReport;
+    use upt_chipdb as chiplib;
+
+    /// A description that routes and is complete, so the only thing the result
+    /// can differ in is the verification claim.
+    ///
+    /// Read from the assembled library rather than spelled out here: the record
+    /// gains a field whenever the family table is extended, and a literal in
+    /// this test would have to be edited along with it.
+    fn described() -> chiplib::FamilyRecord {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/chiplib.bin");
+        let library = chiplib::Chiplib::load_bin(path).expect("the assembled library loads");
+        library
+            .family_for("410")
+            .expect("the F1 family is described")
+            .clone()
+    }
+
+    #[test]
+    fn an_unverified_family_is_reported_in_the_operation_result() {
+        // A described family that recorded no check has to come back as
+        // unverified rather than as verified by default.
+        let record = described();
+        let report = SwdFlashReport::new("已擦除".to_string(), Some(&record));
+        assert!(!report.verified_on_hardware);
+        assert_eq!(report.message, "已擦除");
+
+        // And a description that recorded a check has to report it, or the flag
+        // would answer false whatever the library carried.
+        let mut checked = described();
+        checked.flags |= chiplib::FLAG_VERIFIED_ON_HARDWARE;
+        let report = SwdFlashReport::new("已擦除".to_string(), Some(&checked));
+        assert!(report.verified_on_hardware);
+    }
+
+    #[test]
+    fn an_operation_without_a_family_reports_no_verification() {
+        // Nothing described the part, so nothing claimed the numbers were
+        // checked. The field answers "was this verified?" with no rather than
+        // leaving the caller to read a missing description as a pass.
+        let report = SwdFlashReport::new("已擦除".to_string(), None);
+        assert!(!report.verified_on_hardware);
+    }
+}
+
 /// Erase the sectors covering a run of flash.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1857,7 +1940,7 @@ async fn swd_flash_erase(
     ap_number: u32,
     wake: String,
     clear_errors: bool,
-) -> Result<String, String> {
+) -> Result<SwdFlashReport, String> {
     let shape = flash_shape(&address_space, ap_number, &wake, clear_errors)?;
     let mut router = router_state.lock().map_err(|e| e.to_string())?;
     let selection = ensure_debug_selection(&state, &mut router)?;
@@ -1896,7 +1979,10 @@ async fn swd_flash_erase(
             done += take;
             ui.emit(UiEvent::progress("erase", done as u64, length as u64));
         }
-        return Ok(format!("已擦除 {length} 字节，从 0x{address:08X} 起"));
+        return Ok(SwdFlashReport::new(
+            format!("已擦除 {length} 字节，从 0x{address:08X} 起"),
+            plan.family.as_ref(),
+        ));
     }
 
     // PARKED-UNTIL: the external route. Everything below is kept as it was and
@@ -1919,7 +2005,10 @@ async fn swd_flash_erase(
             ui.emit(UiEvent::progress("erase", done as u64, total as u64));
         })
         .map_err(|error| format!("擦除失败: {error}"))?;
-    Ok(format!("已擦除 0x{address:08X} 起 {length} 字节"))
+    Ok(SwdFlashReport::new(
+        format!("已擦除 0x{address:08X} 起 {length} 字节"),
+        plan.family.as_ref(),
+    ))
 }
 
 /// Program a firmware image into flash.
@@ -1937,7 +2026,7 @@ async fn swd_flash_write(
     ap_number: u32,
     wake: String,
     clear_errors: bool,
-) -> Result<String, String> {
+) -> Result<SwdFlashReport, String> {
     let (bytes, _format) = firmware::load_firmware_file(&path)?;
     if bytes.is_empty() {
         return Err("固件文件是空的".to_string());
@@ -2002,7 +2091,10 @@ async fn swd_flash_write(
             done += take;
             ui.emit(UiEvent::progress("write", done as u64, total as u64));
         }
-        return Ok(format!("已写入 {total} 字节到 0x{address:08X}"));
+        return Ok(SwdFlashReport::new(
+            format!("已写入 {total} 字节到 0x{address:08X}"),
+            plan.family.as_ref(),
+        ));
     }
 
     {
@@ -2027,7 +2119,10 @@ async fn swd_flash_write(
             })
             .map_err(|error| format!("写入失败: {error}"))?;
     }
-    Ok(format!("已写入 {} 字节到 0x{address:08X}", bytes.len()))
+    Ok(SwdFlashReport::new(
+        format!("已写入 {} 字节到 0x{address:08X}", bytes.len()),
+        plan.family.as_ref(),
+    ))
 }
 
 /// Compare flash against a firmware image without changing anything.

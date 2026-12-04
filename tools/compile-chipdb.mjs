@@ -22,6 +22,9 @@ const HEADER_SIZE = 20
 // below is the minimum a flash operation needs; a missing field is reported by
 // name, and with --require-families it stops the build.
 const MASK_FAMILY_FIELDS = ['sr_bsy_mask', 'sr_error_mask', 'cr_page_erase', 'cr_mass_erase']
+// What a family says about its own verification is not on the list below: it
+// reports whether the numbers have been checked on a part rather than adding a
+// number an operation needs, so a family without it is still complete.
 const REQUIRED_FAMILY_FIELDS = [
   'controller', 'regs_base', 'page_source', 'size_reg', 'program', 'erase',
   'banks', 'sector_map', ...MASK_FAMILY_FIELDS,
@@ -206,11 +209,17 @@ function collectEntries() {
         const record = {
           id: Number(entry.device_id ?? 0).toString(16).toUpperCase(),
           controller: CONTROLLER_CODE[entry.controller] ?? 0xff,
+          // The low four bits describe how the part is programmed and how its
+          // banks are decided. Bit four records that the family was checked on
+          // a part: a report rather than a gate, so an entry that says nothing
+          // about it writes a zero and the runtime reports an unverified family
+          // instead of refusing it.
           flags:
             (entry.program === 'quadword' ? 1 : 0) |
             ((entry.banks ?? 1) > 1 ? 2 : 0) |
             (entry.banks_runtime ? 4 : 0) |
-            (entry.page_source === 'model' ? 8 : 0),
+            (entry.page_source === 'model' ? 8 : 0) |
+            (entry.verified_on_hardware === true ? 16 : 0),
           page: Number(entry.page ?? 0),
           pageDual: Number(entry.page_dual ?? entry.page ?? 0),
           regsBase: Number(entry.regs_base ?? 0),

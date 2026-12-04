@@ -119,7 +119,10 @@ impl SwdPortShape {
 /// library sends every number the erase and program paths act on. The numbers
 /// are the ones the library holds for the family — the controller code, the
 /// register base, the programming width and the three masks — so a description
-/// that is incomplete is refused by the sidecar rather than filled in.
+/// that is incomplete is refused by the sidecar rather than filled in. The
+/// family's device id and the claim that it was checked on a part travel with
+/// them: the sidecar names the family by the id, and reports the claim instead
+/// of acting on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlashFamily {
     /// Controller code: 0 F1, 1 F2, 2 Lx, 3 L4, 4 H7.
@@ -161,6 +164,18 @@ pub struct FlashFamily {
     pub cr_bker: u32,
     /// Whether one erase unit covers the whole part at one size.
     pub sector_uniform: bool,
+    /// Device id the library files this description under.
+    ///
+    /// It is identity rather than a number the erase acts on, and it travels so
+    /// the sidecar can name the family it is working on: the sidecar keeps no
+    /// table, so without it the only thing it could name is a register block.
+    pub device_id: u32,
+    /// Whether the family has been checked on a part.
+    ///
+    /// A report that travels with the operation: the erase and the program path
+    /// run the same sequence whichever way it answers, and the sidecar says so
+    /// in its log rather than changing what it does.
+    pub verified_on_hardware: bool,
 }
 
 impl FlashFamily {
@@ -186,6 +201,8 @@ impl FlashFamily {
             "dual_above_kb": self.dual_above_kb,
             "cr_bker": self.cr_bker,
             "sector_uniform": self.sector_uniform,
+            "device_id": self.device_id,
+            "verified_on_hardware": self.verified_on_hardware,
         })
     }
 }
@@ -900,6 +917,8 @@ mod tests {
             dual_above_kb: 0,
             cr_bker: 0,
             sector_uniform: true,
+            device_id: 0x410,
+            verified_on_hardware: false,
         };
 
         client
@@ -921,6 +940,11 @@ mod tests {
         assert_eq!(op["family"]["size_reg"], 0x1FFF_7E0Au64);
         assert_eq!(op["family"]["optr_reg"], 0);
         assert_eq!(op["family"]["optr_dual_bit"], 0);
+        // The id and the claim travel too: the sidecar names the family by the
+        // first and reports the second, so a request that dropped either would
+        // leave it with nothing to say about the part it is erasing.
+        assert_eq!(op["family"]["device_id"], 0x410);
+        assert_eq!(op["family"]["verified_on_hardware"], false);
     }
 
     #[test]

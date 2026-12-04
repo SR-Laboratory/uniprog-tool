@@ -31,6 +31,15 @@ const MASK_ENTRY_SIZE: usize = 32;
 /// Magic, byte length, count and the segment's own version.
 const MASK_FOOTER_SIZE: usize = 16;
 
+/// Bit of [`FamilyRecord::flags`] that records the family was checked on a part.
+///
+/// The byte carries the programming width, the bank count, the rule that reads
+/// the bank count from the part and the rule that reads the erase unit from the
+/// part in its low four bits. The fifth was free, so the claim travels there: no
+/// offset moved, and a record written before the claim read a zero, which is the
+/// answer for a family nobody has checked rather than a second kind of gap.
+pub const FLAG_VERIFIED_ON_HARDWARE: u8 = 0b0001_0000;
+
 /// One family's flash controller parameters, as the library carries them.
 ///
 /// The values travel with the library so the driver does not have to know which
@@ -41,6 +50,8 @@ const MASK_FOOTER_SIZE: usize = 16;
 pub struct FamilyRecord {
     pub device_id: String,
     pub controller: u8,
+    /// The programming width, the bank rules and the verification claim, one
+    /// bit each. See [`FLAG_VERIFIED_ON_HARDWARE`].
     pub flags: u8,
     pub page: u32,
     pub page_dual: u32,
@@ -112,6 +123,16 @@ impl FamilyRecord {
     /// Whether the bank count is answered by the part at run time.
     pub fn banks_at_run_time(&self) -> bool {
         self.flags & 0b0100 != 0
+    }
+
+    /// Whether the family has been checked on a part.
+    ///
+    /// A report rather than a gate: routing, the erase and the program path act
+    /// on the same numbers whichever way this answers. False also covers every
+    /// record written before the claim was carried, because none of them
+    /// recorded a check.
+    pub fn verified_on_hardware(&self) -> bool {
+        self.flags & FLAG_VERIFIED_ON_HARDWARE != 0
     }
 
     /// Fields a flash operation needs but this record does not carry.
@@ -1858,6 +1879,43 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_a_family_table_loads_with_no_family() {
+        // What every build from before the family table looks like: the chip
+        // data and nothing behind it. Loading it must not fail -- it is every
+        // older library -- and the caller then has no family to route with
+        // rather than an error it cannot act on.
+        let blob = b"vendor=ST\0model=STM32F103C8\0protocol=SWD\0";
+        let entries = [IndexEntry {
+            id: *b"410\0\0\0\0\0\0\0\0\0\0\0\0\0",
+            data_offset: 0,
+            data_len: blob.len() as u16,
+            protocol: 13,
+        }];
+        let header = Header {
+            magic: MAGIC,
+            version: 20250628,
+            chip_count: 1,
+            data_offset: (size_of::<Header>() + size_of::<IndexEntry>()) as u32,
+            index_entry_size: size_of::<IndexEntry>() as u16,
+            padding: 0,
+        };
+        let path = temp_bin_path("no-family-table");
+        fs::write(&path, synth_bin(header, &entries, blob)).unwrap();
+
+        let loaded = Chiplib::load_bin(path.to_str().unwrap());
+        let _ = fs::remove_file(&path);
+
+        let lib = loaded.expect("a library without a family table must load");
+        assert!(
+            lib.family_for("410").is_none(),
+            "no family was described, so none may be found"
+        );
+        // The chip data itself is still readable: only the description behind
+        // it is missing.
+        assert!(lib.find_by_id("410").is_some());
+    }
+
+    #[test]
     fn upsert_chip_merge_refuses_an_id_longer_than_the_index_field() {
         let mut lib = lib_from_specs(&[]);
         // One byte past MAX_ID_LEN: the copy into the index field used to panic.
@@ -1995,6 +2053,40 @@ mod family_table_tests {
         assert!(!parsed[0].banks_at_run_time());
         // The second block's distance travels in the record's spare byte.
         assert_eq!(parsed[0].regs_base_dual_offset, 0x40);
+    }
+
+    #[test]
+    fn the_verification_claim_survives_the_round_trip() {
+        // The claim travels in a free bit of the record's own flags byte, so
+        // both answers have to come back: a reader that dropped the bit would
+        // report every family as unchecked, and one that read the wrong bit
+        // would report the programming width as a claim.
+        let mut claimed = sample();
+        claimed.flags |= FLAG_VERIFIED_ON_HARDWARE;
+        let parsed = parse_families(&tail(&[claimed.clone(), sample()]));
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed[0].verified_on_hardware());
+        assert!(!parsed[1].verified_on_hardware());
+        // The bits that were already there still answer for what they did.
+        assert!(parsed[0].quad_word());
+        assert!(parsed[0].two_banks());
+        assert!(!parsed[0].banks_at_run_time());
+        assert!(!parsed[0].page_per_model());
+        assert_eq!(parsed[0], claimed);
+    }
+
+    #[test]
+    fn a_record_written_before_the_claim_reads_unverified() {
+        // Every record the database carried before the claim was carried has a
+        // zero in that bit. Reading it as anything but "nobody recorded a
+        // check" would invent a verification, so it is a plain false and not a
+        // reason to drop the record.
+        let mut record = sample();
+        record.flags &= !FLAG_VERIFIED_ON_HARDWARE;
+        let parsed = parse_families(&tail(&[record.clone()]));
+        assert_eq!(parsed.len(), 1);
+        assert!(!parsed[0].verified_on_hardware());
+        assert_eq!(parsed[0], record);
     }
 
     #[test]

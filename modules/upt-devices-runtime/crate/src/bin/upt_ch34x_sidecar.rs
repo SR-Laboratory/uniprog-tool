@@ -617,7 +617,9 @@ fn decode_page_size(op: &Value) -> Result<usize, String> {
 ///   "optr_reg": 0,
 ///   "optr_dual_bit": 0,
 ///   "optr_dual_bit_small": 0,
-///   "cr_bker": 0
+///   "cr_bker": 0,
+///   "device_id": 1040,
+///   "verified_on_hardware": false
 /// }
 /// ```
 ///
@@ -632,7 +634,12 @@ fn decode_page_size(op: &Value) -> Result<usize, String> {
 /// to take the part's own arrangement: they are zero for a family whose bank
 /// count is fixed, and the erase then behaves as it always has.
 /// `sector_uniform` is false for a family whose erase unit is a stepped sector
-/// map rather than one page size.
+/// map rather than one page size. `banks` is how many banks the part presents,
+/// and `regs_base_dual_offset` is how far the second bank's register block sits
+/// above the first one's; both are one and zero for a part whose bank count is a
+/// fixed property it does not have to name. `device_id` and `verified_on_hardware` are not
+/// read here: they name the family in the log and report whether it was checked
+/// on a part, which is [`family_claim`].
 fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFamily>, String> {
     let Some(value) = op.get("family") else {
         return Ok(None);
@@ -705,6 +712,48 @@ fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFam
         })
         .map_err(|error| error.to_string())?;
     Ok(Some(family))
+}
+
+/// What the family object says about the family's own verification, as the
+/// device id it was filed under and whether a check on a part was recorded.
+///
+/// The two are identity and a report rather than numbers the erase acts on, so
+/// they are read here instead of being folded into the register description.
+/// `None` means the operation carried no family at all, which is an operation
+/// the caller described nothing for; a family object without the claim reads as
+/// unverified, because nothing in it recorded a check.
+fn family_claim(op: &Value) -> Option<(u32, bool)> {
+    let family = op.get("family")?.as_object()?;
+    let device_id = family
+        .get("device_id")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0);
+    let verified = family
+        .get("verified_on_hardware")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some((device_id, verified))
+}
+
+/// Say which family an operation is about to act on when it was never checked
+/// on a part.
+///
+/// The claim is a report and never a gate: the erase and the program run the
+/// same sequence whichever way it answers, and the one thing that changes is
+/// this line. It is written once at the entry of the operation rather than from
+/// inside the erase loop, so one request prints one line instead of one per page
+/// or per programming step.
+fn note_unverified_family(operation: &str, op: &Value) {
+    let Some((device_id, verified)) = family_claim(op) else {
+        return;
+    };
+    if verified {
+        return;
+    }
+    eprintln!(
+        "[upt_ch34x_sidecar] {operation}: family 0x{device_id:X} has not been verified on hardware"
+    );
 }
 
 fn handle_swd_read_word(
@@ -880,6 +929,9 @@ fn handle_swd_erase_internal(
         Some(family) => family.registers(),
         None => upt_devices::stm32_flash::FlashRegisters::f1(),
     };
+    // Said before the erase starts: the family this request is about to erase
+    // through has not been checked on a part.
+    note_unverified_family("erase", op);
 
     let mut port = ProgrammerPort { adapter, shape };
     let mut flash = upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
@@ -950,6 +1002,9 @@ fn handle_swd_program_internal(
     // A description that names a family also names the width one programming
     // step takes; the default is the halfword this sidecar has always used.
     let program_width = family.map_or(2, |family| family.block as usize);
+    // Said once, before the part is stopped: the family this request is about to
+    // program through has not been checked on a part.
+    note_unverified_family("program", op);
 
     let mut port = ProgrammerPort { adapter, shape };
 
@@ -1449,6 +1504,33 @@ mod tests {
         assert_eq!(registers.control, 0x4002_2010);
         assert_eq!(registers.error_mask, 0x14);
         assert_eq!(registers.page_erase, 4);
+    }
+
+    #[test]
+    fn a_family_object_says_whether_it_was_verified() {
+        // The pair is what the log line is built from, so both answers and the
+        // id they name have to come out of the object.
+        assert_eq!(
+            family_claim(
+                &json!({ "family": { "device_id": 0x410, "verified_on_hardware": true } })
+            ),
+            Some((0x410, true))
+        );
+        assert_eq!(
+            family_claim(
+                &json!({ "family": { "device_id": 0x411, "verified_on_hardware": false } })
+            ),
+            Some((0x411, false))
+        );
+        // A description that carries no claim is not a claim of verification:
+        // nothing in it recorded a check, so it reads unverified.
+        assert_eq!(
+            family_claim(&json!({ "family": { "device_id": 0x413 } })),
+            Some((0x413, false))
+        );
+        // An operation that describes no family has nothing to report.
+        assert_eq!(family_claim(&json!({ "op": "swd_erase_internal" })), None);
+        assert_eq!(family_claim(&json!({ "family": null })), None);
     }
 
     #[test]
