@@ -141,6 +141,9 @@ function collectEntries() {
     const families = document.families
     if (families && typeof families === 'object') {
       for (const name of Object.keys(families).sort()) {
+        // Only the STM32 family table is held to this shape; the RP2 entries
+        // belong to a different subsystem and carry their own description.
+        if (!name.startsWith('stm32')) continue
         const entry = families[name] ?? {}
         const missing = familyMissing(entry)
         if (missing.length > 0) {

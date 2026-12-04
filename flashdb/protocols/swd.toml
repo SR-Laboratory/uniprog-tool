@@ -61,6 +61,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_415]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x415
 name = "STM32L47/L48xx"
 max_flash_kb = 1024
@@ -199,6 +208,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_435]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x435
 name = "STM32L43/L44xx"
 max_flash_kb = 256
@@ -248,6 +266,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_443]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x443
 name = "STM32C01xx"
 max_flash_kb = 32
@@ -281,6 +308,15 @@ size_reg = 0x1FF0F442
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_44c]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x44C
 name = "STM32C05xx"
 max_flash_kb = 64
@@ -289,6 +325,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_44d]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x44D
 name = "STM32C09xx"
 max_flash_kb = 256
@@ -332,6 +377,15 @@ size_reg = 0x1FF07A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_453]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x453
 name = "STM32C03xx"
 max_flash_kb = 32
@@ -340,6 +394,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_456]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x456
 name = "STM32G05/G06xx"
 max_flash_kb = 64
@@ -373,6 +436,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_460]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x460
 name = "STM32G07/G08xx"
 max_flash_kb = 128
@@ -381,6 +453,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_461]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x461
 name = "STM32L49/L4Axx"
 max_flash_kb = 1024
@@ -389,6 +470,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_462]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x462
 name = "STM32L45/L46xx"
 max_flash_kb = 512
@@ -406,6 +496,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_464]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x464
 name = "STM32L41/L42xx"
 max_flash_kb = 128
@@ -414,6 +513,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_466]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x466
 name = "STM32G03x/G04xx"
 max_flash_kb = 64
@@ -422,6 +530,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_467]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x467
 name = "STM32G0B/G0Cx"
 max_flash_kb = 512
@@ -430,6 +547,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_468]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x468
 name = "STM32G43/G44xx"
 max_flash_kb = 128
@@ -462,6 +588,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_479]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x479
 name = "STM32G49/G4Axx"
 max_flash_kb = 512
@@ -521,6 +656,15 @@ size_reg = 0x08FFF80C
 source = "stm32h7x.c (H7)"
 
 [families.stm32_493]
+controller         = "l4"
+page_source        = "family"
+page               = 2048
+page_dual          = 2048
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x493
 name = "STM32C071xx"
 max_flash_kb = 128
