@@ -82,12 +82,7 @@ fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, String> {
 fn trace_request(op: &str, request: &Value, session: &str) {
     use std::io::Write;
 
-    let path = std::env::var("UNIPROG_TRACE").unwrap_or_else(|_| {
-        std::env::temp_dir()
-            .join("uniprog-sidecar-trace.log")
-            .to_string_lossy()
-            .into_owned()
-    });
+    let Some(sink) = trace_sink() else { return };
     let mut fields = String::new();
     for key in [
         "address",
@@ -110,13 +105,31 @@ fn trace_request(op: &str, request: &Value, session: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or(0);
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
+    if let Ok(mut file) = sink.lock() {
         let _ = writeln!(file, "{stamp} session={session} op={op}{fields}");
     }
+}
+
+/// Where the trace goes, opened once.
+///
+/// `UNIPROG_TRACE` names the file. When it is unset nothing is recorded at all:
+/// a shipped build then pays neither the write nor the disk, and the log cannot
+/// grow behind the user's back.
+static TRACE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
+    std::sync::OnceLock::new();
+
+fn trace_sink() -> Option<&'static std::sync::Mutex<std::fs::File>> {
+    TRACE
+        .get_or_init(|| {
+            let path = std::env::var("UNIPROG_TRACE").ok()?;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+                .map(std::sync::Mutex::new)
+        })
+        .as_ref()
 }
 
 fn success_response(id: u64, result: Value) -> Value {
