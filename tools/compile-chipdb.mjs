@@ -18,6 +18,14 @@ const MAX_ID_LEN = 16
 const INDEX_ENTRY_SIZE = 24
 const HEADER_SIZE = 20
 
+// A family that cannot be described completely must not be routed to. The list
+// below is the minimum a flash operation needs; a missing field is reported by
+// name, and with --require-families it stops the build.
+const REQUIRED_FAMILY_FIELDS = [
+  'controller', 'regs_base', 'page', 'size_reg', 'program', 'erase', 'banks',
+]
+const requireFamilies = process.argv.includes('--require-families')
+
 const PROTOCOL_IDS = {
   SPI_EC: 0,
   SPI_DATA_45: 1,
@@ -67,6 +75,7 @@ function stringifyTomlValue(value) {
 }
 
 function collectEntries() {
+  const familyIssues = []
   const { order, sources } = readManifest()
   const entries = []
   const dataChunks = []
@@ -117,6 +126,16 @@ function collectEntries() {
         if (id) idCounts.set(id, (idCounts.get(id) ?? 0) + 1)
       }
     }
+    const families = document.families
+    if (families && typeof families === 'object') {
+      for (const name of Object.keys(families).sort()) {
+        const entry = families[name] ?? {}
+        const missing = REQUIRED_FAMILY_FIELDS.filter((field) => entry[field] === undefined)
+        if (missing.length > 0) {
+          familyIssues.push(`${relative} [families.${name}] missing ${missing.join(', ')}`)
+        }
+      }
+    }
     console.log(`[chipdb] ${tag} <- ${relative}`)
   }
 
@@ -125,6 +144,17 @@ function collectEntries() {
   console.log(
     `[chipdb] collected ${chips} chips, ${idCounts.size} unique ids, ${duplicateIds} ids with multiple models`,
   )
+  if (familyIssues.length > 0) {
+    for (const issue of familyIssues.slice(0, 8)) {
+      console.log(`[chipdb] family incomplete: ${issue}`)
+    }
+    if (familyIssues.length > 8) {
+      console.log(`[chipdb] family incomplete: ... ${familyIssues.length - 8} more`)
+    }
+    if (requireFamilies) {
+      fail(`${familyIssues.length} family entries are incomplete; the first is: ${familyIssues[0]}`)
+    }
+  }
   return { entries, dataChunks, chips }
 }
 
