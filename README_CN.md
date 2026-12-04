@@ -120,8 +120,8 @@ npm run dist:dll
 
 ## 芯片数据库
 
-`chiplib.bin` 是运行时数据库，在磁盘上轻度混淆（FFW 风格逐字节掩码 +
-旋转）。可维护的芯片清单以 TOML 形式按协议拆分在 `flashdb/protocols/`，
+`chiplib.bin` 是运行时数据库，在磁盘上轻度混淆。可维护的芯片清单以 TOML
+形式按协议拆分在 `flashdb/protocols/`，
 顺序由 `flashdb/manifest.toml` 控制。组装器把 TOML 文件直接编译成
 `chiplib.bin`，没有 XML 中间步骤。
 

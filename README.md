@@ -129,9 +129,9 @@ Backend selection is a compile-time Cargo feature. See
 
 ## Chip Database
 
-`chiplib.bin` is the runtime database and is lightly obfuscated on disk
-(FFW-style per-byte mask + rotate). The maintainable chip list is stored as
-TOML, split by protocol in `flashdb/protocols/` and ordered by
+`chiplib.bin` is the runtime database and is lightly obfuscated on disk. The
+maintainable chip list is stored as TOML, split by protocol in
+`flashdb/protocols/` and ordered by
 `flashdb/manifest.toml`. The assembler compiles those TOML files directly into
 `chiplib.bin`; there is no XML intermediate step.
 

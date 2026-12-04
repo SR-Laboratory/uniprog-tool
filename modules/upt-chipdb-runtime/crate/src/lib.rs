@@ -6,10 +6,6 @@ use std::mem::size_of;
 const MAGIC: u32 = 0x50494843;
 const MAX_ID_LEN: usize = 16;
 
-// ── 轻量混淆 ────────────────────────────────────────────────────────────────
-// 参考 FFW_Decode_Tool 的逐字节算法：按位置异或掩码后循环左移。
-// 只用于防止芯片库被直接 strings/hexdump 读取，不提供密码学强度。
-
 fn obf_rol(value: u8, r: usize) -> u8 {
     let r = r % 8;
     let v = value as u16;
