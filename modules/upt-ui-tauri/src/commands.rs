@@ -1606,7 +1606,12 @@ fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> Fla
     // to the one block that has, which is how a write lands in the wrong
     // registers.
     if let Some(record) = description {
-        return if record.is_complete() {
+        // A complete description is not enough on its own: the driver still builds
+        // its register block for one controller, so a family that describes itself
+        // completely would be programmed through that block. Only that controller
+        // is let through until the description reaches the registers too.
+        let implemented = record.controller == 0;
+        return if record.is_complete() && implemented {
             FlashRoute::Internal
         } else {
             FlashRoute::ExternalParked
@@ -1743,7 +1748,7 @@ mod flash_route_tests {
         // even when it is.
         let complete = upt_chipdb::FamilyRecord {
             device_id: "419".into(),
-            controller: 1,
+            controller: 0,
             flags: 0,
             page: 16384,
             page_dual: 16384,
@@ -1751,9 +1756,19 @@ mod flash_route_tests {
             size_reg: 0x1FFF_7A22,
             block: 2,
         };
+        // The series no longer decides: a complete description of the controller
+        // the driver implements is routed even from a series that was never
+        // allowed, and the same description with an unimplemented controller is
+        // refused because the registers would not follow it.
         assert_eq!(
             flash_route("STM32F4xx", Some(&complete)),
             FlashRoute::Internal
+        );
+        let mut elsewhere = complete.clone();
+        elsewhere.controller = 1;
+        assert_eq!(
+            flash_route("STM32F1", Some(&elsewhere)),
+            FlashRoute::ExternalParked
         );
         let mut incomplete = complete.clone();
         incomplete.regs_base = 0;
