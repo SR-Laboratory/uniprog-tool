@@ -42,6 +42,7 @@ const zh: MessageRecord = {
   'action.blankCheck': '查空',
   'action.auto': '自动',
   'action.cancel': '取消',
+  'action.confirmWrite': '确认写入',
   'action.confirmErase': '确认擦除',
   'action.confirm': '确定',
   'action.saveBin': '保存 BIN',
@@ -272,6 +273,8 @@ const zh: MessageRecord = {
   'vcc.voltageUnit': 'V',
 
   // Erase confirm modal
+  'modal.writeTitle': '确认写入芯片',
+  'modal.writeBody': '写入会先擦除文件覆盖的区域，该范围内的原有内容将不可恢复。\n请确保已备份重要数据。',
   'modal.eraseTitle': '确认全片擦除',
   'modal.eraseBody': '此操作将不可逆地擦除整个芯片，所有数据将变为 FF。\n请确保已备份重要数据。',
 
@@ -322,7 +325,7 @@ const en: MessageRecord = {
   'action.blankCheck': 'Blank Check',
   'action.auto': 'Auto',
   'action.cancel': 'Cancel',
-  'action.confirmErase': 'Confirm Erase',
+  'action.confirmWrite': 'Confirm Write',
   'action.confirm': 'OK',
   'action.saveBin': 'Save BIN',
   'action.saveHex': 'Save HEX',
@@ -557,6 +560,9 @@ const en: MessageRecord = {
   'vcc.voltageUnit': 'V',
 
   // Erase confirm modal
+  'modal.writeTitle': 'Confirm Chip Write',
+  'modal.writeBody':
+    'Writing erases the span the file covers first; whatever was in that range cannot be recovered.\nMake sure important data is backed up.',
   'modal.eraseTitle': 'Confirm Full Chip Erase',
   'modal.eraseBody':
     'This will irreversibly erase the entire chip. All data will become FF.\nPlease make sure you have backed up important data.',

@@ -24,6 +24,8 @@ const spiNor = useSpiNor()
 // All four operation icons are Font Awesome Free 7.3.1 (CC BY 4.0).
 
 const showEraseConfirm = ref(false)
+// Writing erases the span it covers first, so it carries the same warning.
+const showWriteConfirm = ref(false)
 
 const showAutoConfirm = ref(false)
 
@@ -255,6 +257,11 @@ function confirmAuto() {
   void spiNor.runAuto()
 }
 
+function confirmWrite() {
+  showWriteConfirm.value = false
+  spiNor.writeChip()
+}
+
 async function confirmErase() {
   showEraseConfirm.value = false
 
@@ -367,7 +374,7 @@ async function confirmErase() {
         class="tool-btn write-icon"
         :title="t('action.write')"
         :disabled="!store.canOperate || store.isRunning"
-        @click="spiNor.writeChip()"
+        @click="showWriteConfirm = true"
       >
         <span class="tool-icon">
           <svg width="18" height="18" viewBox="0 0 640 640" fill="currentColor">
@@ -568,6 +575,46 @@ async function confirmErase() {
 
             <button class="btn btn-danger" @click="confirmErase">
               {{ t('action.confirmErase') }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+    <Transition name="fade">
+      <div v-if="showWriteConfirm" class="modal-backdrop" @click.self="showWriteConfirm = false">
+        <div class="modal">
+          <div class="modal-icon">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"
+              />
+
+              <line x1="12" y1="9" x2="12" y2="13" />
+
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+          </div>
+
+          <h3 class="modal-title">{{ t('modal.writeTitle') }}</h3>
+
+          <p class="modal-body">{{ t('modal.writeBody') }}</p>
+
+          <div class="modal-actions">
+            <button class="btn btn-secondary" @click="showWriteConfirm = false">
+              {{ t('action.cancel') }}
+            </button>
+
+            <button class="btn btn-danger" @click="confirmWrite">
+              {{ t('action.confirmWrite') }}
             </button>
           </div>
         </div>

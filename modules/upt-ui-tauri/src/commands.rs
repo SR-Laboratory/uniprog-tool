@@ -1807,6 +1807,26 @@ async fn swd_flash_write(
         // report progress. A whole-image call would be silent until it ended.
         let page = checked_page_size(page_size)?;
         let chunk = DEBUG_CHUNK.max(page);
+        // Programming can only clear bits, so a location that already holds data
+        // refuses the new value and the controller answers with a programming
+        // error. The span being written is erased first, in the same per-page
+        // requests the erase command uses so the caller can report progress.
+        let span = bytes.len().div_ceil(page) * page;
+        let mut erased = 0usize;
+        while erased < span {
+            let take = chunk.min(span - erased);
+            router
+                .swd_erase_internal(
+                    &selection.adapter,
+                    &selection.device_id,
+                    address + erased as u32,
+                    take,
+                    page,
+                )
+                .map_err(|error| format!("写入前擦除失败: {error}"))?;
+            erased += take;
+            ui.emit(UiEvent::progress("erase", erased as u64, span as u64));
+        }
         let total = bytes.len();
         let mut done = 0usize;
         while done < total {
