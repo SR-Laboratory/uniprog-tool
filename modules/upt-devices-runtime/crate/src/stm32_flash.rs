@@ -67,16 +67,86 @@ const KEY2: u32 = 0xCDEF_89AB;
 /// Start bit on the older controllers, which begins an erase.
 const CONTROL_START: u32 = 1 << 6;
 
-/// The routine that writes one quad word: `STMIA R0!, {R1-R4}` then `BKPT 0`.
+/// The routine that writes one halfword: `STRH R1,[R0]` then `BKPT 0`.
 ///
-/// Four registers carry the sixteen bytes, so a caller fills R1 to R4 before
-/// releasing the core, where the halfword routine needs only R1.
+/// The store is encoding T1 of the Thumb halfword store, `1000 0 imm5 Rn Rt`,
+/// with imm5 = 0, Rn = R0 and Rt = R1, which gives `0x8001`; the breakpoint is
+/// `1011 1110 imm8` with imm8 = 0, which gives `0xBE00` and stops the core so
+/// the caller can see the result. A reference loader's bytes use the same field
+/// split: `0x8026` there is `STRH r6,[r4]`.
+const ROUTINE_HALFWORD: u32 = 0xBE00_8001;
+
+/// The routine that writes one word: `STR R1,[R0]` then `BKPT 0`.
 ///
-/// Nothing runs this yet: the write path refuses any width wider than a halfword
-/// and names it. The encoding is here so that refusal has a defined counterpart,
-/// and it must be checked against the reference manual before the refusal is
-/// lifted.
-pub const ROUTINE_QUAD_WORD: u32 = 0xBE00_C01E;
+/// The store is encoding T1 of the Thumb immediate-offset store,
+/// `0110 0 imm5 Rn Rt`, where bit 11 clear selects the store rather than the
+/// load form, and imm5 = 0, Rn = R0, Rt = R1, which gives `0x6001`. One 32-bit
+/// register carries the whole value, so a step of four bytes needs nothing
+/// wider. A reference loader's bytes carry the same split: `86 67` there is
+/// `STR r6,[r0,#0x78]`, and `42 f8 04 7b` is `STR.W r7,[r2],#4` — a whole
+/// register into memory, with writeback, which is the same operation with the
+/// address advancing by itself.
+const ROUTINE_WORD: u32 = 0xBE00_6001;
+
+/// One programming step: how many bytes it covers and the store that delivers
+/// them.
+///
+/// The part takes this many bytes in one operation, so the width decides the
+/// store and the stride together. Keeping the two in one value is what lets the
+/// write path be a single loop instead of one loop per width.
+#[derive(Debug, Clone, Copy)]
+struct ProgramStep {
+    /// Bytes one step covers, and the width of the value handed to the core.
+    bytes: usize,
+    /// The two instruction routine the core runs, storing R1 to the address in
+    /// R0 and stopping on a breakpoint.
+    routine: u32,
+}
+
+impl ProgramStep {
+    /// The step a width asks for, for the widths one store can deliver.
+    ///
+    /// Two bytes is the halfword store and four the word store. A wider step is
+    /// several stores that the controller completes as one operation, and
+    /// nothing in this description says where such a step begins or ends, so it
+    /// is not offered here; the write path refuses it by name rather than
+    /// serving it with the store of a narrower width.
+    fn for_width(width: usize) -> Option<Self> {
+        match width {
+            2 => Some(Self {
+                bytes: 2,
+                routine: ROUTINE_HALFWORD,
+            }),
+            4 => Some(Self {
+                bytes: 4,
+                routine: ROUTINE_WORD,
+            }),
+            _ => None,
+        }
+    }
+
+    /// What one step is called in a message.
+    fn unit(self) -> &'static str {
+        if self.bytes == 2 {
+            "halfword"
+        } else {
+            "word"
+        }
+    }
+}
+
+/// The value for one step, taken little endian out of the run.
+///
+/// A step is at most a word, so its value fits in one core register, which is
+/// how it reaches the routine: R1 for the store, R0 for the address.
+fn step_value(data: &[u8], offset: usize, bytes: usize) -> u32 {
+    data[offset..offset + bytes]
+        .iter()
+        .enumerate()
+        .fold(0u32, |value, (index, byte)| {
+            value | (u32::from(*byte) << (8 * index))
+        })
+}
 
 /// Which flash controller a family carries.
 ///
@@ -236,22 +306,32 @@ const SRAM_BASE: u32 = 0x2000_0000;
 /// offset leaves the very first words free for parts that mirror a table there.
 const ROUTINE_WITHOUT_VECTORS: u32 = SRAM_BASE + 0x100;
 
-/// Reject a run that is not a whole number of halfwords.
+/// Reject a run that is not a whole number of steps.
 ///
-/// Shared by both programming paths so the rule and its message cannot drift
-/// apart. The core path used to drop a trailing byte silently and report
-/// success, which left half a write behind while the caller believed all of it
-/// had landed.
-/// `operation` is `&'static str` because it is stored in the error verbatim, and
-/// both call sites pass a literal.
-fn ensure_whole_halfwords(operation: &'static str, data: &[u8]) -> Result<(), SwdError> {
-    if !data.len().is_multiple_of(2) {
+/// Shared by every programming path and every width so the rule and its message
+/// cannot drift apart. The core path used to drop a trailing byte silently and
+/// report success, which left half a write behind while the caller believed all
+/// of it had landed.
+/// `operation` and `unit` are `&'static str` because they are stored in the
+/// error verbatim, and every call site passes a literal.
+fn ensure_whole_steps(
+    operation: &'static str,
+    unit: &'static str,
+    bytes: usize,
+    data: &[u8],
+) -> Result<(), SwdError> {
+    if !data.len().is_multiple_of(bytes) {
         return Err(SwdError::new(
             operation,
-            format!("{} bytes is not a whole number of halfwords", data.len()),
+            format!("{} bytes is not a whole number of {unit}s", data.len()),
         ));
     }
     Ok(())
+}
+
+/// Reject a run that is not a whole number of halfwords.
+fn ensure_whole_halfwords(operation: &'static str, data: &[u8]) -> Result<(), SwdError> {
+    ensure_whole_steps(operation, "halfword", 2, data)
 }
 
 /// Programming an internal flash.
@@ -259,9 +339,10 @@ pub struct InternalFlash<'a> {
     port: &'a mut dyn TargetAccess,
     registers: FlashRegisters,
     page_size: usize,
-    /// Bytes the part takes per programming step: two for a halfword controller.
-    /// A family whose step is wider than that has no routine here yet, and the
-    /// write path refuses instead of placing a halfword it would not accept.
+    /// Bytes the part takes per programming step: two for a halfword controller,
+    /// four for one that takes a whole word. A family whose step is wider than a
+    /// word has no route here, and the write path refuses it by name instead of
+    /// placing a store the part would not accept.
     program_width: usize,
 }
 
@@ -349,8 +430,9 @@ impl<'a> InternalFlash<'a> {
     /// Erase the page that a flash-internal address falls in.
     /// Tell the driver how many bytes the part takes per programming step.
     ///
-    /// Only a halfword step has a routine here. Anything wider is recorded so the
-    /// write path can refuse by name instead of silently using the wrong one.
+    /// A step of two or four bytes maps onto one store the core can make. A wider
+    /// step is recorded so the write path can refuse by name instead of placing
+    /// the wrong store, and nothing here narrows it to a halfword on the way.
     pub fn set_program_width(&mut self, width: usize) {
         self.program_width = width;
     }
@@ -406,12 +488,48 @@ impl<'a> InternalFlash<'a> {
         Ok(())
     }
 
+    /// The step this part's width asks for, or a refusal naming what a wider one
+    /// would still need.
+    ///
+    /// Refusing is the point. A controller that takes four bytes rejects a
+    /// halfword, so serving a wider width with the narrower store would report a
+    /// run as programmed while nothing landed.
+    ///
+    /// What a wider step lacks is data rather than code. The wide loader takes
+    /// its status mask as a parameter of the routine instead of encoding one,
+    /// because the bits that report completion and errors differ per controller,
+    /// and this file polls one layout's bits. A step of several stores also
+    /// completes as one operation, so the wait belongs after the last store of
+    /// the step, and a part that computes its control word per part supplies
+    /// that word too.
+    fn step(&self) -> Result<ProgramStep, SwdError> {
+        let width = self.program_width;
+        if let Some(step) = ProgramStep::for_width(width) {
+            return Ok(step);
+        }
+        let shape = if width.is_multiple_of(4) {
+            format!("{} word stores", width / 4)
+        } else {
+            format!("{width} bytes, not a whole number of word stores")
+        };
+        Err(SwdError::new(
+            "program",
+            format!(
+                "a {width} byte step is {shape}: the completion and error bits this \
+                 controller reports in are not carried here, a step of several stores \
+                 completes as one operation while this path waits after each store, \
+                 and a part that computes its control word per part needs that word"
+            ),
+        ))
+    }
+
     /// Program a run of bytes by letting the part's own core do the writing.
     ///
-    /// The debugger cannot make the halfword writes these controllers want,
+    /// The debugger cannot make the narrow writes these controllers want,
     /// because the access port truncates every address to a word boundary. The
     /// core can, so a two instruction routine is placed in memory the part is
-    /// not using and told to store one halfword at a time.
+    /// not using and told to store one step at a time: the halfword store for a
+    /// part that takes two bytes, the word store for one that takes four.
     ///
     /// Arming the controller, waiting for each write and clearing its flags all
     /// happen here, so the routine stays small enough to check by eye.
@@ -424,17 +542,23 @@ impl<'a> InternalFlash<'a> {
         if data.is_empty() {
             return Ok(());
         }
-        if self.program_width != 2 {
+        let step = self.step()?;
+        // The same rule the debugger-side path applies, for the width at hand.
+        ensure_whole_steps("program", step.unit(), step.bytes, data)?;
+        // A wider store puts its whole value at one address, so a start that is
+        // not on its own boundary would move the bytes rather than write them
+        // where they belong, and the part would take the store at the aligned
+        // address below it.
+        if step.bytes > 2 && !address.is_multiple_of(step.bytes as u32) {
             return Err(SwdError::new(
                 "program",
                 format!(
-                    "this family programs {} bytes per step and that routine is not written yet",
-                    self.program_width
+                    "a {} byte step cannot start at 0x{address:08X}, which is not on its \
+                     boundary",
+                    step.bytes
                 ),
             ));
         }
-        // The same rule the debugger-side path applies.
-        ensure_whole_halfwords("program", data)?;
 
         // The routine normally sits below the initial stack pointer, which the
         // part reports in the first word of its flash: the stack grows down from
@@ -451,14 +575,14 @@ impl<'a> InternalFlash<'a> {
             ROUTINE_WITHOUT_VECTORS
         };
 
-        self.port.write(routine_at, 0xBE00_8001)?;
+        self.port.write(routine_at, step.routine)?;
 
         self.unlocked()?;
         self.port.write(self.registers.control, CONTROL_PROGRAM)?;
 
         let mut offset = 0usize;
-        while offset + 1 < data.len() {
-            let halfword = u16::from_le_bytes([data[offset], data[offset + 1]]);
+        while offset < data.len() {
+            let value = step_value(data, offset, step.bytes);
 
             // The whole hand-over travels as one burst: clear the completion
             // flag, give the core its two arguments and the routine's address,
@@ -471,7 +595,7 @@ impl<'a> InternalFlash<'a> {
                 (self.registers.status, STATUS_CLEAR),
                 (DCRDR, address + offset as u32),
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_R0)),
-                (DCRDR, u32::from(halfword)),
+                (DCRDR, value),
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_R1)),
                 (DCRDR, routine_at),
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_PC)),
@@ -488,21 +612,27 @@ impl<'a> InternalFlash<'a> {
             if !stopped {
                 return Err(SwdError::new(
                     "routine",
-                    format!("the core did not stop after halfword {offset}"),
+                    format!("the core did not stop after {} {offset}", step.unit()),
                 ));
             }
 
             self.wait_end()?;
-            offset += 2;
+            offset += step.bytes;
             progress(offset, data.len());
         }
 
         // Something has to confirm the part actually ran the routine. Releasing a
         // core that never left halt leaves the status looking settled, and the
-        // halfword is then silently lost; the first one is read back as proof.
-        let first = u32::from(u16::from_le_bytes([data[0], data[1]]));
+        // step is then silently lost; the first one is read back as proof.
+        //
+        // The read is a word, the narrowest access the port has, so the step's
+        // own bytes are picked out of it: a halfword by its position in the word,
+        // a whole word as it stands.
+        let first = step_value(data, 0, step.bytes);
         let observed = self.port.read(address & !3)?;
-        let landed = if address & 2 == 0 {
+        let landed = if step.bytes == 4 {
+            observed
+        } else if address & 2 == 0 {
             observed & 0xFFFF
         } else {
             observed >> 16
@@ -510,7 +640,11 @@ impl<'a> InternalFlash<'a> {
         if landed != first {
             return Err(SwdError::new(
                 "routine",
-                format!("halfword not written: wanted 0x{first:04X}, read 0x{landed:04X}"),
+                format!(
+                    "{} not written: wanted 0x{first:0digits$X}, read 0x{landed:0digits$X}",
+                    step.unit(),
+                    digits = step.bytes * 2,
+                ),
             ));
         }
 
@@ -594,12 +728,27 @@ pub(crate) mod tests {
                 pending: 0,
                 arg_address: 0,
                 arg_value: 0,
+                routine_at: 0,
                 registers,
             };
             let mut flash = InternalFlash::new(&mut port, registers, 1024);
             let outcome = script(&mut flash);
             let logged = self.writes.borrow().clone();
             (outcome, logged)
+        }
+
+        /// What the routine's store has left in the part's memory.
+        ///
+        /// The write log shows what was asked for; this shows what the fake core
+        /// actually did with it, which is the only way to tell a store that ran
+        /// from one that was never placed.
+        pub(crate) fn stored(&self, address: u32) -> Option<u32> {
+            self.memory.borrow().get(&address).copied()
+        }
+
+        /// Every address the part was read at, in order.
+        pub(crate) fn reads(&self) -> Vec<u32> {
+            self.reads.borrow().clone()
         }
     }
 
@@ -616,6 +765,9 @@ pub(crate) mod tests {
         pending: u32,
         arg_address: u32,
         arg_value: u32,
+        /// Where the routine was placed, remembered when the core is handed its
+        /// program counter, so the fake can run what it was handed.
+        routine_at: u32,
         registers: FlashRegisters,
     }
 
@@ -656,9 +808,13 @@ pub(crate) mod tests {
                     *self.locked.borrow_mut() = false;
                 }
             }
-            // The routine the core is handed is `STRH R1,[R0]; BKPT 0`. Remember
-            // its two arguments and apply the store when the core is let go, so a
-            // test can tell "the routine ran" from "it never did".
+            // The routine the core is handed is one store followed by a
+            // breakpoint. What lands in SRAM is kept so the store can be decoded
+            // and run when the core is let go, which lets a test tell "the
+            // routine ran" from "it never did" — and which store it was.
+            if (SRAM_BASE..SRAM_BASE + 0x1_0000).contains(&address) {
+                self.memory.borrow_mut().insert(address, value);
+            }
             if address == DCRDR {
                 self.pending = value;
             } else if address == DCRSR {
@@ -666,18 +822,37 @@ pub(crate) mod tests {
                     self.arg_address = self.pending;
                 } else if value == DCRSR_WRITE | u32::from(CORE_R1) {
                     self.arg_value = self.pending;
+                } else if value == DCRSR_WRITE | u32::from(CORE_PC) {
+                    self.routine_at = self.pending;
                 }
             } else if address == DHCSR
                 && value & crate::target::DHCSR_HALT == 0
                 && !*self.core_stuck.borrow()
             {
+                // Run the routine: its first halfword says how wide the store
+                // is, so a routine that is not one of the two stores lands
+                // nothing and the read-back that follows reports it.
                 let at = self.arg_address & !3;
+                let instruction = self
+                    .memory
+                    .borrow()
+                    .get(&self.routine_at)
+                    .copied()
+                    .unwrap_or(0) as u16;
                 let mut memory = self.memory.borrow_mut();
                 let word = *memory.get(&at).unwrap_or(&0xFFFF_FFFF);
-                let word = if self.arg_address & 2 == 0 {
-                    (word & 0xFFFF_0000) | (self.arg_value & 0xFFFF)
-                } else {
-                    (word & 0x0000_FFFF) | ((self.arg_value & 0xFFFF) << 16)
+                let word = match instruction >> 12 {
+                    // `STR R1,[R0]`: a whole word, one register wide.
+                    0x6 => self.arg_value,
+                    // `STRH R1,[R0]`: a halfword, in the half the address picks.
+                    0x8 => {
+                        if self.arg_address & 2 == 0 {
+                            (word & 0xFFFF_0000) | (self.arg_value & 0xFFFF)
+                        } else {
+                            (word & 0x0000_FFFF) | ((self.arg_value & 0xFFFF) << 16)
+                        }
+                    }
+                    _ => word,
                 };
                 memory.insert(at, word);
             }
@@ -891,6 +1066,7 @@ pub(crate) mod tests {
             pending: 0,
             arg_address: 0,
             arg_value: 0,
+            routine_at: 0,
             registers,
         };
         let mut flash = InternalFlash::new(&mut port, registers, 0);
@@ -1019,43 +1195,172 @@ mod mechanism_tests {
     }
 
     #[test]
-    fn a_width_that_has_no_routine_is_refused_by_name() {
+    fn a_halfword_step_hands_the_core_the_same_words_as_before() {
+        // The whole write log for two halfwords, pinned rather than sampled: the
+        // routine, the program select, one eight word burst per halfword, then
+        // the select cleared. A change to the hand-over shows up here instead of
+        // on a part.
         let port = FakePort::default();
-        let (outcome, _) = port.run(|flash| {
+        let (outcome, writes) = port.run(|flash| {
+            flash.program_via_core(0x0800_0000, &[0x11, 0x22, 0x33, 0x44], &mut |_, _| {})
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+
+        let registers = FlashRegisters::f1();
+        let mut expected = vec![
+            (ROUTINE_WITHOUT_VECTORS, ROUTINE_HALFWORD),
+            (registers.control, CONTROL_PROGRAM),
+        ];
+        for (at, value) in [
+            (0x0800_0000u32, 0x0000_2211u32),
+            (0x0800_0002u32, 0x0000_4433u32),
+        ] {
+            expected.extend([
+                (registers.status, STATUS_CLEAR),
+                (DCRDR, at),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_R0)),
+                (DCRDR, value),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_R1)),
+                (DCRDR, ROUTINE_WITHOUT_VECTORS),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_PC)),
+                (DHCSR, DHCSR_KEY | DHCSR_ENABLE),
+            ]);
+        }
+        expected.push((registers.control, 0));
+        assert_eq!(writes, expected);
+    }
+
+    #[test]
+    fn a_word_step_hands_over_a_whole_word() {
+        // Four bytes a step is one `STR R1,[R0]`, so the value handed to the core
+        // has to be the whole word rather than one half of it.
+        let port = FakePort::default();
+        let (outcome, writes) = port.run(|flash| {
+            flash.set_program_width(4);
+            flash.program_via_core(
+                0x0800_0000,
+                &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+                &mut |_, _| {},
+            )
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+
+        assert_eq!(
+            writes
+                .iter()
+                .find(|(at, _)| *at == ROUTINE_WITHOUT_VECTORS)
+                .map(|(_, value)| *value),
+            Some(ROUTINE_WORD),
+            "the routine placed is the word store"
+        );
+
+        let handed: Vec<u32> = writes
+            .iter()
+            .filter(|(at, _)| *at == DCRDR)
+            .map(|(_, value)| *value)
+            .collect();
+        assert!(handed.contains(&0x4433_2211), "the first word: {handed:X?}");
+        assert!(
+            handed.contains(&0x8877_6655),
+            "the second word: {handed:X?}"
+        );
+        assert!(
+            !handed.contains(&0x0000_2211),
+            "nothing was narrowed to a halfword: {handed:X?}"
+        );
+
+        // And the fake core ran the store it was handed, so the read-back that
+        // confirms the routine ran compared the word it should have.
+        assert_eq!(port.stored(0x0800_0000), Some(0x4433_2211));
+        assert_eq!(port.stored(0x0800_0004), Some(0x8877_6655));
+    }
+
+    #[test]
+    fn a_step_wider_than_one_store_is_refused_with_what_it_lacks() {
+        let port = FakePort::default();
+        let (outcome, writes) = port.run(|flash| {
             flash.set_program_width(16);
-            flash.program_via_core(0x0800_0000, &[0x11, 0x22], &mut |_, _| {})
+            flash.program_via_core(0x0800_0000, &[0u8; 16], &mut |_, _| {})
         });
         let error = outcome.expect_err("a wider step must not fall back to a halfword");
-        assert!(error.detail.contains("16 bytes per step"), "{error}");
-        assert!(error.detail.contains("not written yet"), "{error}");
+        assert!(
+            error.detail.contains("16 byte step is 4 word stores"),
+            "{error}"
+        );
+        assert!(
+            error.detail.contains("completion and error bits"),
+            "{error}"
+        );
+        assert!(error.detail.contains("control word"), "{error}");
+        // Refused at the edge: not one register was written, and the part was not
+        // even read.
+        assert!(writes.is_empty());
+        assert!(port.reads().is_empty());
+    }
+
+    #[test]
+    fn a_word_step_refuses_a_run_that_is_not_whole_words() {
+        let port = FakePort::default();
+        let (outcome, writes) = port.run(|flash| {
+            flash.set_program_width(4);
+            flash.program_via_core(
+                0x0800_0000,
+                &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
+                &mut |_, _| {},
+            )
+        });
+        let error = outcome.expect_err("six bytes is not a whole number of words");
+        assert!(
+            error
+                .detail
+                .contains("6 bytes is not a whole number of words"),
+            "{error}"
+        );
+        assert!(writes.is_empty());
+    }
+
+    #[test]
+    fn a_word_step_off_its_boundary_is_refused() {
+        let port = FakePort::default();
+        let (outcome, writes) = port.run(|flash| {
+            flash.set_program_width(4);
+            flash.program_via_core(0x0800_0002, &[0x11, 0x22, 0x33, 0x44], &mut |_, _| {})
+        });
+        let error = outcome.expect_err("a word step off a word boundary must be refused");
+        assert!(error.detail.contains("not on its boundary"), "{error}");
+        assert!(writes.is_empty());
     }
 }
 
 #[cfg(test)]
-mod quad_word_encoding_tests {
+mod store_encoding_tests {
     use super::*;
 
     #[test]
-    fn the_routine_is_a_store_multiple_followed_by_a_breakpoint() {
-        // Decoding rather than restating the constant: the first halfword must be
-        // STMIA with the write-back form and the register list R1..R4, and the
-        // second must be BKPT 0, which is what stops the core so the caller can
-        // see the result.
-        let first = (ROUTINE_QUAD_WORD & 0xFFFF) as u16;
-        let second = (ROUTINE_QUAD_WORD >> 16) as u16;
-        assert_eq!(first & 0xF800, 0xC000, "STMIA opcode");
-        assert_eq!((first >> 8) & 0x7, 0b000, "base register R0");
-        assert_eq!(first & 0xFF, 0b0001_1110, "register list R1..R4");
-        assert_eq!(second, 0xBE00, "BKPT 0");
-    }
-
-    #[test]
     fn the_halfword_routine_still_writes_one_register() {
-        // The constraint the other routine would break if it were reused: STRH
-        // moves a single halfword from R1, so it cannot stand in for four words.
-        let halfword = 0xBE00_8001u32;
+        // STRH moves a single halfword from R1, which is the store a part that
+        // takes two bytes at a time accepts.
+        let halfword = ROUTINE_HALFWORD;
         let first = (halfword & 0xFFFF) as u16;
         assert_eq!(first & 0xF800, 0x8000, "STRH opcode");
         assert_ne!(first & 0xF800, 0xC000, "not a store-multiple of a list");
+    }
+
+    #[test]
+    fn the_word_routine_is_one_word_store_then_a_breakpoint() {
+        // Decoded rather than restated: `0110 0 imm5 Rn Rt` with bit 11 clear is
+        // the store form, imm5 = 0 takes the address from R0 and Rt = R1 carries
+        // the value, so the first halfword has to be exactly 0x6001. The second
+        // is `1011 1110 imm8` with imm8 = 0, which stops the core so the caller
+        // can see the result.
+        let first = (ROUTINE_WORD & 0xFFFF) as u16;
+        let second = (ROUTINE_WORD >> 16) as u16;
+        assert_eq!(first, 0x6001, "STR R1,[R0]");
+        assert_eq!((first >> 12) & 0xF, 0x6, "immediate-offset store");
+        assert_eq!((first >> 11) & 1, 0, "store rather than load");
+        assert_eq!((first >> 6) & 0x1F, 0, "no offset in the instruction");
+        assert_eq!((first >> 3) & 0x7, 0, "base register R0");
+        assert_eq!(first & 0x7, 1, "value register R1");
+        assert_eq!(second, 0xBE00, "BKPT 0");
     }
 }
