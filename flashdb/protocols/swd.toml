@@ -94,6 +94,7 @@ device_id = 0x411
 name = "F20x/21x"
 sector_max_kb = 128
 page = 16384
+max_flash_kb = 1024
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
@@ -310,6 +311,7 @@ device_id = 0x421
 name = "F446"
 sector_max_kb = 128
 page = 16384
+max_flash_kb = 512
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
@@ -472,6 +474,7 @@ device_id = 0x431
 name = "F411"
 sector_max_kb = 128
 page = 16384
+max_flash_kb = 512
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
@@ -512,6 +515,7 @@ device_id = 0x433
 name = "F401xD/E"
 sector_max_kb = 128
 page = 16384
+max_flash_kb = 512
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
