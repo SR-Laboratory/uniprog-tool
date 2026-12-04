@@ -6,12 +6,12 @@
 //! The sequence has to run while the part is halted, which is what the debug
 //! port is for.
 //!
-//! The register layout differs between families: not only the base of the block
-//! but the order of the registers inside it, and on one controller the absence
-//! of a register the others have. Every register is therefore described by its
-//! own absolute address rather than by an offset from a shared table. Only
-//! layouts that have been checked against a reference are listed; adding one is
-//! a matter of giving each of its registers an address.
+//! The register layout differs between controllers: the base of the block, the
+//! order of the registers inside it, and which of them exist at all. Every
+//! register is therefore described by its own absolute address, and a
+//! controller's addresses come from its own row of a table rather than from one
+//! offset added to the base. Only rows checked against a reference are listed;
+//! adding one is a matter of giving each of its registers an offset.
 
 use crate::target::SwdError;
 use crate::target::{
@@ -23,12 +23,14 @@ use std::borrow::Cow;
 /// Where a family keeps its flash controller.
 ///
 /// Every field that names a register holds the absolute address of that
-/// register, because the controllers do not agree on the order of the registers
-/// within the block. The F1/F2/Lx/L4 layout is key at +0x04, status at +0x0C,
-/// control at +0x10 and address at +0x14; the H7 layout is key at +0x04, control
-/// at +0x0C and status at +0x10, so the status and control registers swap
-/// places, and it has no address register at all: the page address is written
-/// into the control register.
+/// register, because the controllers do not agree on the base, on the order of
+/// the registers within the block, or on which of them exist. The F1 block is
+/// key at +0x04, status at +0x0C, control at +0x10 and address at +0x14; the F2
+/// block keeps those first three and has no address register; the L4 block is
+/// key at +0x08, status at +0x10 and control at +0x14; the H7 block is key at
+/// +0x04, control at +0x0C and status at +0x10, so its status and control
+/// registers trade places; and the Lx block keeps its control register at +0x04,
+/// its key at +0x0C and its status at +0x18.
 #[derive(Debug, Clone, Copy)]
 pub struct FlashRegisters {
     /// Key register, where the two unlock values are written in order.
@@ -39,8 +41,9 @@ pub struct FlashRegisters {
     pub control: u32,
     /// Address register, where the page address is placed for an erase.
     ///
-    /// Absent on the H7, which has no such register and takes the page address
-    /// in the control register instead.
+    /// Present on the F1 block only: the F2, L4 and H7 blocks take the page or
+    /// sector number in the control register, and the Lx block starts an erase
+    /// by writing the page's first word.
     pub address: Option<u32>,
     /// Offset from the control register to the second one, where a family has
     /// the operation select and the start bit in separate registers.
@@ -231,7 +234,8 @@ pub enum Stm32Controller {
     F1,
     /// F2, F4, F7: halfword programming, sector erase by number, start bit 16.
     F2,
-    /// L0, L1: halfword programming, page erase by address.
+    /// L0, L1: halfword programming; a page is erased by writing its first word,
+    /// so the block has no register that takes a page address.
     Lx,
     /// L4 and the families folded into its driver: quad-word programming.
     L4,
@@ -334,33 +338,91 @@ pub fn family_params(
     })
 }
 
+/// The four register offsets of one controller's block.
+///
+/// One row per controller, because the blocks are not one layout with a register
+/// moved: four of the five have no address register at all, the Lx block keeps
+/// its control register where the F1 block keeps its key, and the L4 block moves
+/// its key above that. Each row was read from the reference driver for its block
+/// under `feature/ref/openocd/`.
+#[derive(Debug, Clone, Copy)]
+struct BlockOffsets {
+    key: u32,
+    status: u32,
+    control: u32,
+    /// The offset of the address register, `None` where the block has no such
+    /// register.
+    address: Option<u32>,
+}
+
+impl BlockOffsets {
+    /// The row a controller is described by.
+    ///
+    /// The address is `None` where the block has no register for the page
+    /// address: borrowing another row's address would put the page number where
+    /// nothing reads it and then start an erase of whatever that register held.
+    const fn of(controller: Stm32Controller) -> Self {
+        match controller {
+            // stm32f1x.c:32 KEYR, :34 SR, :35 CR, :36 AR.
+            Stm32Controller::F1 => Self {
+                key: 0x04,
+                status: 0x0C,
+                control: 0x10,
+                address: Some(0x14),
+            },
+            // stm32f2x.c:130 KEYR, :132 SR, :133 CR; the register at +0x14 is
+            // the option word, not an address.
+            Stm32Controller::F2 => Self {
+                key: 0x04,
+                status: 0x0C,
+                control: 0x10,
+                address: None,
+            },
+            // stm32lx.c:29 PECR, :31 PEKEYR, :34 SR.
+            Stm32Controller::Lx => Self {
+                key: 0x0C,
+                status: 0x18,
+                control: 0x04,
+                address: None,
+            },
+            // stm32l4x.c:187 KEYR, :189 SR, :190 CR.
+            Stm32Controller::L4 => Self {
+                key: 0x08,
+                status: 0x10,
+                control: 0x14,
+                address: None,
+            },
+            // stm32h7x.c:52 KEYR, :54 SR, :55 CR.
+            Stm32Controller::H7 => Self {
+                key: 0x04,
+                status: 0x10,
+                control: 0x0C,
+                address: None,
+            },
+        }
+    }
+}
+
 impl FlashRegisters {
     /// Build the register description from a family's data.
     ///
-    /// The offsets are not shared between controllers, so each register is
-    /// placed by controller rather than by one offset added to the base: the
-    /// F1/F2/Lx/L4 block has status at +0x0C, control at +0x10 and an address
-    /// register at +0x14, while the H7 block has control at +0x0C, status at
-    /// +0x10 and no address register, since it takes the page address in the
-    /// control register. Reading the wrong one of the two layouts reads the
-    /// status flags out of the control register and starts an erase of whatever
-    /// the address happened to be.
+    /// The four addresses come from the row for that controller, and no row is
+    /// derived from another: an F1 description and an L4 description differ in
+    /// the key, the status and the control address, and only the F1 one has an
+    /// address register.
+    ///
+    /// These parameters carry no masks, so the description names no busy signal
+    /// and keeps the error and page erase bits this driver has always used; a
+    /// family that travels with its own numbers uses
+    /// [`from_numbers`](Self::from_numbers) instead.
     pub const fn from_family(params: &FamilyParams) -> Self {
-        let (status, control, address) = Self::layout(params.controller, params.regs_base);
-        Self {
-            key: params.regs_base + 0x04,
-            status,
-            control,
-            address,
-            second_control: None,
-            page_in_control: params.controller.page_in_control(),
-            start_bit: params.controller.start_bit(),
-            // These parameters do not carry masks; a family that travels with
-            // its numbers uses `from_numbers` instead.
-            busy_mask: 0,
-            error_mask: STATUS_ERRORS,
-            page_erase: CONTROL_PAGE_ERASE,
-        }
+        Self::from_numbers(
+            params.controller,
+            params.regs_base,
+            0,
+            STATUS_ERRORS,
+            CONTROL_PAGE_ERASE,
+        )
     }
 
     /// Build a register description and masks from a family's own numbers.
@@ -376,11 +438,15 @@ impl FlashRegisters {
         error_mask: u32,
         page_erase: u32,
     ) -> Self {
-        let (status, control, address) = Self::layout(controller, regs_base);
+        let offsets = BlockOffsets::of(controller);
+        let address = match offsets.address {
+            Some(offset) => Some(regs_base + offset),
+            None => None,
+        };
         Self {
-            key: regs_base + 0x04,
-            status,
-            control,
+            key: regs_base + offsets.key,
+            status: regs_base + offsets.status,
+            control: regs_base + offsets.control,
             address,
             second_control: None,
             page_in_control: controller.page_in_control(),
@@ -388,17 +454,6 @@ impl FlashRegisters {
             busy_mask,
             error_mask,
             page_erase,
-        }
-    }
-
-    /// Where the three registers that differ between controllers sit.
-    const fn layout(controller: Stm32Controller, regs_base: u32) -> (u32, u32, Option<u32>) {
-        match controller {
-            Stm32Controller::F1
-            | Stm32Controller::F2
-            | Stm32Controller::Lx
-            | Stm32Controller::L4 => (regs_base + 0x0C, regs_base + 0x10, Some(regs_base + 0x14)),
-            Stm32Controller::H7 => (regs_base + 0x10, regs_base + 0x0C, None),
         }
     }
 
@@ -422,7 +477,7 @@ impl FlashRegisters {
             SwdError::new(
                 "erase",
                 "this controller has no address register: the page address is written \
-                 into the control register"
+                 into the control register, or the page itself is written to"
                     .to_string(),
             )
         })
@@ -944,15 +999,17 @@ impl<'a> InternalFlash<'a> {
 
     /// Erase the page that a flash-internal address falls in.
     pub fn erase_page(&mut self, address: u32) -> Result<(), SwdError> {
-        let layout = self.erase_layout()?;
-        // Resolved before anything is written: a layout whose page number lives
-        // in the control register needs no address register, and one that asks
-        // for the address register has to have it.
+        // Resolved before anything is read or written: a layout whose page
+        // number lives in the control register needs no address register, and
+        // one that asks for the address register has to have it. Taking the
+        // register first keeps the refusal free of bus access, including the
+        // option word an arrangement would be read from on the way in.
         let address_register = if self.registers.page_in_control {
             None
         } else {
             Some(self.registers.address_register()?)
         };
+        let layout = self.erase_layout()?;
         self.unlocked()?;
         self.clear_flags()?;
         let control = if self.registers.page_in_control {
@@ -1702,6 +1759,59 @@ pub(crate) mod tests {
         assert!(port.reads().is_empty());
     }
 
+    #[test]
+    fn an_erase_on_a_block_without_an_address_register_stops_before_any_access() {
+        // One block is described with neither an address register nor a page
+        // number in its control register: its erase is started by writing the
+        // page's first word, which this path does not do. The refusal has to
+        // come before the first access rather than unlock the part and then find
+        // nowhere to put the address.
+        let mut refused = 0;
+        for controller in [
+            Stm32Controller::F1,
+            Stm32Controller::F2,
+            Stm32Controller::Lx,
+            Stm32Controller::L4,
+            Stm32Controller::H7,
+        ] {
+            let registers = FlashRegisters::from_numbers(
+                controller,
+                0x4002_0000,
+                0,
+                STATUS_ERRORS,
+                CONTROL_PAGE_ERASE,
+            );
+            if registers.page_in_control {
+                // The page or sector number goes into the control register, so
+                // no address register is asked for at all.
+                assert!(registers.address.is_none(), "{controller:?}");
+                continue;
+            }
+            if registers.address.is_some() {
+                continue;
+            }
+            refused += 1;
+
+            let port = FakePort::default();
+            // A part that would accept the keys, and an arrangement whose
+            // option word would be read on the way into the erase: neither may
+            // be reached.
+            *port.lock_clears.borrow_mut() = true;
+            let (outcome, writes) = port.run_with(registers, 1024, |flash| {
+                flash.set_erase_geometry(Some(one_bit_geometry(1024, 512)));
+                flash.erase_page(0x0800_0000)
+            });
+            let error = outcome.expect_err("an erase with nowhere to put the page address");
+            assert!(error.detail.contains("no address register"), "{error}");
+            assert!(writes.is_empty(), "{controller:?} wrote a register");
+            assert!(port.reads().is_empty(), "{controller:?} read the part");
+        }
+        assert_eq!(
+            refused, 1,
+            "one block has neither an address register nor a page number in its control register"
+        );
+    }
+
     /// A register description whose page number lives in the control register.
     ///
     /// The masks are the ones the wait path in this module understands, not the
@@ -1915,31 +2025,64 @@ mod family_tests {
         }
     }
 
+    /// The four addresses one controller's row places, read at one base.
+    fn placed(controller: Stm32Controller, base: u32) -> (u32, u32, u32, Option<u32>) {
+        let registers = FlashRegisters::from_family(&params(controller, base));
+        (
+            registers.key,
+            registers.status,
+            registers.control,
+            registers.address,
+        )
+    }
+
     #[test]
-    fn the_register_block_is_offset_from_the_base_the_family_reports() {
-        // The three bases that exist across the twelve series. Getting this
-        // wrong writes the unlock keys into unrelated registers.
-        //
-        // These four controllers share one offset table. The H7 block orders its
-        // registers differently, so its layout is pinned by
-        // `the_h7_controller_puts_the_status_register_above_the_control_register`
-        // instead of being folded into this loop.
-        for (controller, base) in [
-            (Stm32Controller::F1, 0x4002_2000),
-            (Stm32Controller::Lx, 0x4002_3C00),
-            (Stm32Controller::F2, 0x4002_3C00),
-            (Stm32Controller::L4, 0x4002_2000),
-        ] {
-            let registers = FlashRegisters::from_family(&params(controller, base));
-            assert_eq!(registers.key, base + 0x04, "{controller:?} key");
-            assert_eq!(registers.status, base + 0x0C, "{controller:?} status");
-            assert_eq!(registers.control, base + 0x10, "{controller:?} control");
-            assert_eq!(
-                registers.address,
-                Some(base + 0x14),
-                "{controller:?} address"
-            );
-        }
+    fn the_f1_block_is_the_one_that_keeps_an_address_register() {
+        // stm32f1x.c:32 KEYR, :34 SR, :35 CR, :36 AR, as offsets from the
+        // block's base. Getting any of them wrong writes the unlock values into
+        // an unrelated register.
+        let base = 0x4002_2000;
+        assert_eq!(
+            placed(Stm32Controller::F1, base),
+            (base + 0x04, base + 0x0C, base + 0x10, Some(base + 0x14))
+        );
+        // And the row describes the block that was compiled in, register for
+        // register: an operation that names a family and one that names none
+        // have to address the same part.
+        let from_row = FlashRegisters::from_family(&params(Stm32Controller::F1, base));
+        let built_in = FlashRegisters::f1();
+        assert_eq!(from_row.key, built_in.key);
+        assert_eq!(from_row.status, built_in.status);
+        assert_eq!(from_row.control, built_in.control);
+        assert_eq!(from_row.address, built_in.address);
+        assert_eq!(from_row.start_bit, built_in.start_bit);
+        assert_eq!(from_row.error_mask, built_in.error_mask);
+        assert_eq!(from_row.page_erase, built_in.page_erase);
+    }
+
+    #[test]
+    fn the_f2_block_has_no_address_register_to_erase_through() {
+        // stm32f2x.c:130 KEYR, :132 SR, :133 CR. The register at +0x14 is the
+        // option word (:134), not an address, and the sector number goes into
+        // the control register instead (:149, :638).
+        let base = 0x4002_3C00;
+        assert_eq!(
+            placed(Stm32Controller::F2, base),
+            (base + 0x04, base + 0x0C, base + 0x10, None)
+        );
+        assert!(FlashRegisters::from_family(&params(Stm32Controller::F2, base)).page_in_control);
+    }
+
+    #[test]
+    fn the_lx_block_keeps_its_control_register_where_the_f1_block_keeps_its_key() {
+        // stm32lx.c:29 PECR, :31 PEKEYR, :34 SR. The control register is the
+        // one at +0x04, the two unlock values go to the key at +0x0C, the
+        // status is the one at +0x18, and no register takes a page address.
+        let base = 0x4002_3C00;
+        assert_eq!(
+            placed(Stm32Controller::Lx, base),
+            (base + 0x0C, base + 0x18, base + 0x04, None)
+        );
     }
 
     #[test]
@@ -1974,13 +2117,16 @@ mod family_tests {
     }
 
     #[test]
-    fn the_l4_controller_shares_the_f1_offsets_and_keeps_an_address_register() {
+    fn the_l4_block_moves_the_key_and_the_status_above_the_f1_block() {
+        // stm32l4x.c:187 KEYR 0x008, :189 SR 0x010, :190 CR 0x014, and no
+        // register at all for a page address: the sector number goes into the
+        // control register (:1462). The key sits one word above the F1 one and
+        // the status and control registers follow it up.
         let base = 0x4002_2000;
-        let registers = FlashRegisters::from_family(&params(Stm32Controller::L4, base));
-        assert_eq!(registers.key, base + 0x04);
-        assert_eq!(registers.status, base + 0x0C);
-        assert_eq!(registers.control, base + 0x10);
-        assert_eq!(registers.address, Some(base + 0x14));
+        assert_eq!(
+            placed(Stm32Controller::L4, base),
+            (base + 0x08, base + 0x10, base + 0x14, None)
+        );
     }
 
     #[test]
