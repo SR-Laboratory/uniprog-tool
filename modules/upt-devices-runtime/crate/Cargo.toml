@@ -55,6 +55,11 @@ default = []
 hal-dll = []
 hal-libusb = []
 
+# The family record a library carries, so a test can drive the register
+# description from the same numbers the layer that reads the library sends.
+[dev-dependencies]
+upt-chipdb = { path = "../upt-chipdb" }
+
 # 同一个 sidecar 源码，按后端分别编译成两个可执行文件，
 # 供 upt.hal.ch34x_dll / upt.hal.ch34x_libusb 两个插件包使用。
 [[bin]]

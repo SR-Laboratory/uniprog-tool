@@ -418,11 +418,13 @@ pub struct FlashFamily {
 impl FlashFamily {
     /// Build a description from the numbers a caller sent.
     ///
-    /// Every number is required. An absent or zero one is named in the error
-    /// rather than replaced with a value from another family: a controller
-    /// driven through a neighbour's masks erases the wrong pages, and one
-    /// driven through a neighbour's completion bit reports success before the
-    /// work has started.
+    /// Every number is required. An absent one, or a zero where a zero has no
+    /// meaning, is named in the error rather than replaced with a value from
+    /// another family: a controller driven through a neighbour's masks erases
+    /// the wrong pages, and one driven through a neighbour's completion bit
+    /// reports success before the work has started. A zero busy mask is the
+    /// exception: it says the wait watches the completion flag rather than a
+    /// busy bit, which is a description of the controller, not a missing value.
     pub fn from_numbers(
         controller: Option<u8>,
         regs_base: Option<u32>,
@@ -444,7 +446,7 @@ impl FlashFamily {
             controller,
             regs_base: required("regs_base", regs_base)?,
             block: required("block", block)?,
-            sr_bsy_mask: required("sr_bsy_mask", sr_bsy_mask)?,
+            sr_bsy_mask: sr_bsy_mask.ok_or_else(|| named("sr_bsy_mask"))?,
             sr_error_mask: required("sr_error_mask", sr_error_mask)?,
             cr_page_erase: required("cr_page_erase", cr_page_erase)?,
         })
@@ -1819,6 +1821,72 @@ mod family_parameter_tests {
         assert_eq!(registers.error_mask, 0x14);
         assert_eq!(registers.page_erase, 0x4);
         assert_eq!(registers.start_bit, CONTROL_START);
+    }
+}
+
+#[cfg(test)]
+mod record_equivalence_tests {
+    use super::tests::FakePort;
+    use super::*;
+
+    /// The record the family table writes for the F1 controller.
+    ///
+    /// These are the numbers that used to exist only as the compiled-in block,
+    /// as the table carries them: no page of its own, no busy bit, and the
+    /// controller's own error and page erase bits.
+    fn f1_record() -> upt_chipdb::FamilyRecord {
+        upt_chipdb::FamilyRecord {
+            device_id: "410".into(),
+            controller: 0,
+            flags: 8,
+            page: 0,
+            page_dual: 0,
+            regs_base: 0x4002_2000,
+            size_reg: 0x1FFF_F7E0,
+            block: 2,
+            sr_bsy_mask: 0,
+            sr_error_mask: 0x14,
+            cr_page_erase: 0x02,
+            cr_mass_erase: 0x04,
+        }
+    }
+
+    /// The register description an operation carries, built from a record the
+    /// way the layer that read the library builds it.
+    fn registers_of(record: &upt_chipdb::FamilyRecord) -> FlashRegisters {
+        FlashFamily::from_numbers(
+            Some(record.controller),
+            Some(record.regs_base),
+            Some(u32::from(record.block)),
+            Some(record.sr_bsy_mask),
+            Some(record.sr_error_mask),
+            Some(record.cr_page_erase),
+        )
+        .expect("the record describes the controller")
+        .registers()
+    }
+
+    /// Everything one erase and one two halfword program asked the part to do.
+    fn write_log(registers: FlashRegisters) -> Vec<(u32, u32)> {
+        let port = FakePort::default();
+        let (outcome, writes) = port.run_with(registers, 1024, |flash| {
+            flash.erase_page(0x0800_0000)?;
+            flash.program_via_core(0x0800_0000, &[0x11, 0x22, 0x33, 0x44], &mut |_, _| {})
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        writes
+    }
+
+    #[test]
+    fn a_record_described_operation_writes_the_same_log_as_the_default_block() {
+        // The first family to travel as data has to be indistinguishable from
+        // the block that was compiled in: an operation that carries the record
+        // and one that carries nothing must put the same bytes on the wire,
+        // down to the order of the accesses.
+        let with_record = write_log(registers_of(&f1_record()));
+        let without = write_log(FlashRegisters::f1());
+        assert!(!with_record.is_empty(), "the log is the evidence");
+        assert_eq!(with_record, without);
     }
 }
 

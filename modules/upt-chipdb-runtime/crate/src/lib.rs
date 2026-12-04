@@ -66,7 +66,8 @@ impl FamilyRecord {
     ///
     /// An entry can be present and still be unusable: a value of zero means the
     /// build did not have it, which is why routing must ask this rather than
-    /// whether the record exists.
+    /// whether the record exists. Two zeroes are descriptions rather than
+    /// gaps, and are named below.
     pub fn missing_fields(&self) -> Vec<&'static str> {
         let mut missing = Vec::new();
         if self.regs_base == 0 {
@@ -75,7 +76,10 @@ impl FamilyRecord {
         if self.size_reg == 0 {
             missing.push("size_reg");
         }
-        if self.page == 0 {
+        // A family whose erase unit comes from the part's own entry carries no
+        // page of its own: the part knows it, so the family not knowing it is
+        // the description rather than a hole in one.
+        if self.page == 0 && !self.page_per_model() {
             missing.push("page");
         }
         if self.block == 0 {
@@ -84,9 +88,9 @@ impl FamilyRecord {
         if self.controller == 0xff {
             missing.push("controller");
         }
-        if self.sr_bsy_mask == 0 {
-            missing.push("sr_bsy_mask");
-        }
+        // No busy mask means the wait watches the completion flag instead of a
+        // busy bit, which is how the controller this driver was written for
+        // reports its work.
         if self.sr_error_mask == 0 {
             missing.push("sr_error_mask");
         }
@@ -2022,11 +2026,39 @@ mod family_completeness_tests {
 
     #[test]
     fn an_unset_mask_is_named_rather_than_assumed() {
-        // Each mask is reported under its own name: a caller told only that
-        // "the controller bits are missing" would fill in the one it heard about.
-        only_missing("sr_bsy_mask", |record| record.sr_bsy_mask = 0);
+        // Each mask that selects or reports an operation is reported under its
+        // own name: a caller told only that "the controller bits are missing"
+        // would fill in the one it heard about.
         only_missing("sr_error_mask", |record| record.sr_error_mask = 0);
         only_missing("cr_page_erase", |record| record.cr_page_erase = 0);
         only_missing("cr_mass_erase", |record| record.cr_mass_erase = 0);
+    }
+
+    #[test]
+    fn a_busy_mask_of_zero_is_a_description_rather_than_a_gap() {
+        // Zero says the wait watches the completion flag, which is the
+        // arrangement this driver was written for. Reading it as a gap would
+        // park the one controller whose sequence has been checked.
+        let mut record = complete();
+        record.sr_bsy_mask = 0;
+        assert!(record.missing_fields().is_empty(), "{record:?}");
+        assert!(record.is_complete());
+    }
+
+    #[test]
+    fn a_page_of_zero_is_a_gap_only_when_the_part_does_not_name_it() {
+        // F0/F1/F3 carry the erase unit on each part's own entry, so a family
+        // that says so has no page of its own and is still complete.
+        let mut record = complete();
+        record.page = 0;
+        record.page_dual = 0;
+        assert!(record.flags & 0b1000 != 0);
+        assert!(record.missing_fields().is_empty(), "{record:?}");
+        assert!(record.is_complete());
+        // Without that flag nothing says what the erase unit is, so the same
+        // zero is a hole.
+        record.flags &= !0b1000;
+        assert_eq!(record.missing_fields(), vec!["page"]);
+        assert!(!record.is_complete());
     }
 }

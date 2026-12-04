@@ -50,6 +50,25 @@ flash_size_virtual = true
 # cr_mass_erase  control bits that select a whole-chip erase
 # ---------------------------------------------------------------------------
 
+[families.stm32_410]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x410
+name = "STM32F10x (medium density)"
+size_reg = 0x1FFFF7E0
+source = "stm32f1x.c (F0 / F1 / F3)"
+
 [families.stm32_411]
 controller         = "f2"
 regs_base          = 0x40023C00
@@ -70,6 +89,25 @@ sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_412]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x412
+name = "STM32F10x (low density)"
+size_reg = 0x1FFFF7E0
+source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_413]
 controller         = "f2"
@@ -92,6 +130,25 @@ sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_414]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x414
+name = "STM32F10x (high density)"
+size_reg = 0x1FFFF7E0
+source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_415]
 controller         = "l4"
@@ -154,6 +211,25 @@ size_reg = 0x1FF8007C
 regs_base = 0x40022000
 source = "stm32lx.c (L0 / L1)"
 
+[families.stm32_418]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x418
+name = "STM32F105/107 (connectivity)"
+size_reg = 0x1FFFF7E0
+source = "stm32f1x.c (F0 / F1 / F3)"
+
 [families.stm32_419]
 controller         = "f2"
 regs_base          = 0x40023C00
@@ -175,6 +251,25 @@ page = 16384
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
+[families.stm32_420]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x420
+name = "STM32F100 (value line)"
+size_reg = 0x1FFFF7E0
+source = "stm32f1x.c (F0 / F1 / F3)"
+
 [families.stm32_421]
 controller         = "f2"
 regs_base          = 0x40023C00
@@ -195,6 +290,25 @@ sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_422]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x422
+name = "STM32F302/303/358"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_423]
 controller         = "f2"
@@ -258,6 +372,25 @@ size_reg = 0x1FF800CC
 regs_base = 0x40023C00
 source = "stm32lx.c (L0 / L1)"
 
+[families.stm32_428]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x428
+name = "STM32F100 (value line HD)"
+size_reg = 0x1FFFF7E0
+source = "stm32f1x.c (F0 / F1 / F3)"
+
 [families.stm32_429]
 controller         = "lx"
 page_source        = "family"
@@ -277,6 +410,25 @@ page = 256
 size_reg = 0x1FF8004C
 regs_base = 0x40023C00
 source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_430]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x430
+name = "STM32F10x (XL density)"
+size_reg = 0x1FFFF7E0
+source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_431]
 controller         = "f2"
@@ -298,6 +450,25 @@ sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
+
+[families.stm32_432]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x432
+name = "STM32F373/378"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_433]
 controller         = "f2"
@@ -403,6 +574,63 @@ size_reg = 0x1FF800CC
 regs_base = 0x40023C00
 source = "stm32lx.c (L0 / L1)"
 
+[families.stm32_438]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x438
+name = "STM32F303/328/334"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
+
+[families.stm32_439]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x439
+name = "STM32F301/302/318"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
+
+[families.stm32_440]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x440
+name = "STM32F051/058"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
+
 [families.stm32_441]
 controller         = "f2"
 regs_base          = 0x40023C00
@@ -425,6 +653,25 @@ page = 16384
 size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
+[families.stm32_442]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x442
+name = "STM32F091/098"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
+
 [families.stm32_443]
 controller         = "l4"
 page_source        = "family"
@@ -446,6 +693,63 @@ size_reg = 0x1FFF75A0
 regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
+[families.stm32_444]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x444
+name = "STM32F030/031/038"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
+
+[families.stm32_445]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x445
+name = "STM32F042/048"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
+
+[families.stm32_446]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x446
+name = "STM32F302/303/398"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
+
 [families.stm32_447]
 controller         = "lx"
 page_source        = "family"
@@ -465,6 +769,25 @@ page = 128
 size_reg = 0x1FF8007C
 regs_base = 0x40022000
 source = "stm32lx.c (L0 / L1)"
+
+[families.stm32_448]
+controller         = "f1"
+regs_base          = 0x40022000
+page_source        = "model"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+block              = 2
+sector_map         = "uniform"
+sr_bsy_mask        = 0x00000000
+sr_error_mask      = 0x00000014
+cr_page_erase      = 0x00000002
+cr_mass_erase      = 0x00000004
+verified_on_hardware = false
+device_id = 0x448
+name = "STM32F070/071/072/078"
+size_reg = 0x1FFFF7CC
+source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_449]
 controller         = "f2"

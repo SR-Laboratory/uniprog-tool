@@ -31,10 +31,14 @@ const REQUIRED_FAMILY_FIELDS = [
 // carried by each part, so a family that says so is complete without one.
 const familyMissing = (entry) => {
   const missing = REQUIRED_FAMILY_FIELDS.filter((field) => entry[field] === undefined)
-  // A mask that is present but zero is the same as an absent one: zero is what
-  // a record carries when nobody described the value, and the runtime reads it
-  // that way, so the build refuses it here instead of shipping it.
+  // A mask that is present but zero is the same as an absent one, except for
+  // the busy mask: zero there says the wait watches the completion flag rather
+  // than a busy bit, which is a description the runtime acts on. The other
+  // three select an operation or report a failure, so a zero is what a record
+  // carries when nobody described the value, and the build refuses it here
+  // instead of shipping it.
   for (const field of MASK_FAMILY_FIELDS) {
+    if (field === 'sr_bsy_mask') continue
     if (Number(entry[field] ?? 0) === 0 && !missing.includes(field)) missing.push(field)
   }
   if (entry.page_source === 'family' && entry.page === undefined) missing.push('page')
