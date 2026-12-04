@@ -54,7 +54,7 @@ export interface SwdIdentifyResult extends SwdShape {
 /// erased and programmed through the same sequence.
 export interface SwdFlashReport {
   message: string
-  verified_on_hardware: boolean
+  verifiedOnHardware: boolean
 }
 
 /// Ask the part on the selected debug adapter who it is.

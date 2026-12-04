@@ -1686,6 +1686,7 @@ fn sidecar_family(record: &chiplib::FamilyRecord) -> upt_hal::FlashFamily {
 /// and programmed through the same sequence as a verified one, and the flag is
 /// what lets the caller say which of the two it just did.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SwdFlashReport {
     message: String,
     /// Whether the family was checked on a part.

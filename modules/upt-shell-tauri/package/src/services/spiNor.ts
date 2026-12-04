@@ -809,14 +809,14 @@ export function useSpiNor() {
         store.addLog(`开始擦除 0x${base.toString(16)} 起 ${size} 字节...`)
         const report = await swdFlashErase(shape, base, size, pageSize)
         message = report.message
-        verifiedOnHardware = report.verified_on_hardware
+        verifiedOnHardware = report.verifiedOnHardware
       } else if (kind === 'write') {
         store.addLog(
           `开始写入 ${store.filePath} → 0x${base.toString(16).toUpperCase()} 起 ${size} 字节，页 ${pageSize} 字节...`,
         )
         const report = await swdFlashWrite(shape, base, store.filePath, pageSize)
         message = report.message
-        verifiedOnHardware = report.verified_on_hardware
+        verifiedOnHardware = report.verifiedOnHardware
       } else {
         store.addLog(`开始校验 ${store.filePath}...`)
         message = await swdFlashVerify(shape, base, store.filePath, pageSize)
