@@ -895,11 +895,29 @@ program            = "block"
 block              = 32
 erase              = "sector"
 banks              = 2
+# The second bank has a register block of its own, 0x100 above the first one
+# (FLASH_REG_BASE_B0/B1, stm32h7x.c:145-146, chosen by the bank's base at
+# :906-909), so the second bank is erased through that block.
+regs_base_dual_offset = 0x100
 sector_map         = "uniform"
-sr_bsy_mask        = 0x00000004  # queue busy rather than the bank busy bit
-sr_error_mask      = 0x07EE0000
-cr_page_erase      = 0x00000004
-cr_mass_erase      = 0x00000008
+sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation (stm32h7x.c:104)
+sr_error_mask      = 0x07EE0000  # the error set of this block (stm32h7x.c:105-116)
+cr_page_erase      = 0x00000004  # SER, bit 2 (stm32h7x.c:80)
+cr_mass_erase      = 0x00000008  # BER, bit 3 (stm32h7x.c:81)
+# The whole control word is built per part. This one leaves STRT where it is and
+# puts the sector number at bit 8, keeping the parallelism field
+# (stm32h7x.c:214-217).
+cr_start_bit       = 7   # STRT (stm32h7x.c:87)
+cr_page_shift      = 8   # cmd | snb << 8 (stm32h7x.c:216)
+cr_psize           = 0x00000030  # PSIZE_64 survives in the word (:85, :216)
+# No end-of-operation flag: a finished operation is one whose queue-busy bit has
+# cleared (stm32h7x.c:394).
+cr_completion_bit  = 0
+cr_program         = 0x00000032  # PG|PSIZE_64 (stm32h7x.c:79, :85, :831)
+regs_key           = 0x04  # KEYR (stm32h7x.c:52)
+regs_status        = 0x10  # SR (stm32h7x.c:54)
+regs_control       = 0x0C  # CR (stm32h7x.c:55)
+regs_clear         = 0x14  # ICR/CCR, where the flags are written back (:56, :414)
 verified_on_hardware = false
 device_id = 0x450
 name = "STM32H74x/75x"
@@ -907,7 +925,6 @@ max_flash_kb = 2048
 page = 131072
 size_reg = 0x1FF1E880
 source = "stm32h7x.c (H7)"
-
 [families.stm32_451]
 controller         = "f2"
 regs_base          = 0x40023C00
@@ -1336,11 +1353,28 @@ program            = "block"
 block              = 16
 erase              = "sector"
 banks              = 2
+# The second bank has a register block of its own, 0x100 above the first one
+# (FLASH_REG_BASE_B0/B1, stm32h7x.c:145-146, chosen by the bank's base at
+# :906-909), so the second bank is erased through that block.
+regs_base_dual_offset = 0x100
 sector_map         = "uniform"
-sr_bsy_mask        = 0x00000004  # queue busy rather than the bank busy bit
-sr_error_mask      = 0x07EE0000
-cr_page_erase      = 0x00000004
-cr_mass_erase      = 0x00000008
+sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation (stm32h7x.c:104)
+sr_error_mask      = 0x07EE0000  # the error set of this block (stm32h7x.c:105-116)
+cr_page_erase      = 0x00000004  # SER, bit 2 (stm32h7x.c:80)
+cr_mass_erase      = 0x00000008  # BER, bit 3 (stm32h7x.c:81)
+# This encoder masks the parallelism field out of the word and moves STRT down
+# with it, so the sector number starts at bit 6 (stm32h7x.c:219-228).
+cr_start_bit       = 5   # STRT after the two bit shift (:87, :227)
+cr_page_shift      = 6   # snb << 6 (stm32h7x.c:227)
+cr_psize           = 0   # the field is masked out (:225), not carried
+# No end-of-operation flag: a finished operation is one whose queue-busy bit has
+# cleared (stm32h7x.c:394).
+cr_completion_bit  = 0
+cr_program         = 0x00000002  # PG, with the parallelism field dropped (:225, :831)
+regs_key           = 0x04  # KEYR (stm32h7x.c:52)
+regs_status        = 0x10  # SR (stm32h7x.c:54)
+regs_control       = 0x0C  # CR (stm32h7x.c:55)
+regs_clear         = 0x14  # ICR/CCR, where the flags are written back (:56, :414)
 verified_on_hardware = false
 device_id = 0x480
 name = "STM32H7Ax/7Bx"
@@ -1356,12 +1390,23 @@ page_source        = "family"
 program            = "block"
 block              = 32
 erase              = "sector"
-banks              = 2
+banks              = 1
 sector_map         = "uniform"
-sr_bsy_mask        = 0x00000004  # queue busy rather than the bank busy bit
-sr_error_mask      = 0x07EE0000
-cr_page_erase      = 0x00000004
-cr_mass_erase      = 0x00000008
+sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation (stm32h7x.c:104)
+sr_error_mask      = 0x07EE0000  # the error set of this block (stm32h7x.c:105-116)
+cr_page_erase      = 0x00000004  # SER, bit 2 (stm32h7x.c:80)
+cr_mass_erase      = 0x00000008  # BER, bit 3 (stm32h7x.c:81)
+# One bank, and the same encoder as the H74x/75x parts (stm32h7x.c:281, :285):
+# STRT stays at bit 7, the sector number starts at bit 8 and PSIZE survives.
+cr_start_bit       = 7   # STRT (stm32h7x.c:87)
+cr_page_shift      = 8   # cmd | snb << 8 (stm32h7x.c:216)
+cr_psize           = 0x00000030  # PSIZE_64 survives in the word (:85, :216)
+cr_completion_bit  = 0
+cr_program         = 0x00000032  # PG|PSIZE_64 (stm32h7x.c:79, :85, :831)
+regs_key           = 0x04  # KEYR (stm32h7x.c:52)
+regs_status        = 0x10  # SR (stm32h7x.c:54)
+regs_control       = 0x0C  # CR (stm32h7x.c:55)
+regs_clear         = 0x14  # ICR/CCR, where the flags are written back (:56, :414)
 verified_on_hardware = false
 device_id = 0x483
 name = "STM32H72x/73x"
@@ -1377,12 +1422,25 @@ page_source        = "family"
 program            = "block"
 block              = 16
 erase              = "sector"
-banks              = 2
+banks              = 1
 sector_map         = "uniform"
-sr_bsy_mask        = 0x00000004  # queue busy rather than the bank busy bit
-sr_error_mask      = 0x1F3F0000  # the interrupt status error set of this part
-cr_page_erase      = 0x00000004
-cr_mass_erase      = 0x00000008
+sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation (stm32h7x.c:104)
+sr_error_mask      = 0x1F3E0000  # the error set of this part, without EOPF
+  # EOPF (bit 16) is the end-of-program flag the wait reads as completion, so it
+  # is not an error: stm32h7x.c:100, and the set it belongs to at :118-119.
+cr_page_erase      = 0x00000004  # SER, bit 2 (stm32h7x.c:80)
+cr_mass_erase      = 0x00000008  # BER, bit 3 (stm32h7x.c:81)
+# One bank, the encoder that drops the parallelism field, and a block whose
+# registers sit elsewhere (stm32h7x.c:300, :304, :69-74).
+cr_start_bit       = 5   # STRT after the two bit shift (:87, :227)
+cr_page_shift      = 6   # snb << 6 (stm32h7x.c:227)
+cr_psize           = 0   # the field is masked out (:225), not carried
+cr_completion_bit  = 16  # EOPF (stm32h7x.c:100), read from ISR at :379
+cr_program         = 0x00000002  # PG, with the parallelism field dropped (:225, :831)
+regs_key           = 0x04  # KEYR (stm32h7x.c:67)
+regs_status        = 0x24  # ISR, which this part reports through (:74, :377-380)
+regs_control       = 0x10  # CR (stm32h7x.c:70)
+regs_clear         = 0x28  # ICR/CCR, where the flags are written back (:71, :414)
 verified_on_hardware = false
 device_id = 0x485
 name = "STM32H7Rx/7Sx"
@@ -1390,7 +1448,6 @@ max_flash_kb = 64
 page = 8192
 size_reg = 0x08FFF80C
 source = "stm32h7x.c (H7)"
-
 [families.stm32_493]
 controller         = "l4"
 page_source        = "family"
