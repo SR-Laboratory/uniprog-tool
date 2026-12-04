@@ -50,9 +50,21 @@ const familyMissing = (entry) => {
   if (entry.optr_dual_bit !== undefined) {
     if (Number(entry.optr_reg ?? 0) === 0) missing.push('optr_reg')
     if (Number(entry.cr_bker ?? 0) === 0) missing.push('cr_bker')
+    // The erase reads the capacity from the part and compares it with the
+    // family's largest part, so both have to be here.
+    if (Number(entry.max_flash_kb ?? 0) === 0) missing.push('max_flash_kb')
+    const max = Number(entry.max_flash_kb ?? 0)
+    const above = Number(entry.dual_above_kb ?? 0)
+    if (above !== 0 && max !== 0 && above >= max) missing.push('dual_above_kb(<max_flash_kb)')
   }
   if (entry.optr_dual_bit_small !== undefined && entry.optr_dual_bit === undefined) {
     missing.push('optr_dual_bit')
+  }
+  if (entry.optr_dual_bit_clear !== undefined && typeof entry.optr_dual_bit_clear !== 'boolean') {
+    missing.push('optr_dual_bit_clear(true|false)')
+  }
+  if (entry.sector_map !== undefined && !['uniform', 'f4_pattern'].includes(entry.sector_map)) {
+    missing.push('sector_map(=uniform|f4_pattern)')
   }
   if (entry.page_source !== undefined && !['family', 'model'].includes(entry.page_source)) {
     missing.push('page_source(=family|model)')
@@ -190,7 +202,11 @@ function collectEntries() {
           optrReg: Number(entry.optr_reg ?? 0),
           optrDualBit: Number(entry.optr_dual_bit ?? 0),
           optrDualBitSmall: Number(entry.optr_dual_bit_small ?? 0),
+          optrDualBitClear: entry.optr_dual_bit_clear === true,
+          dualAboveKb: Number(entry.dual_above_kb ?? 0),
           crBker: Number(entry.cr_bker ?? 0),
+          maxFlashKb: Number(entry.max_flash_kb ?? 0),
+          sectorUniform: entry.sector_map !== 'f4_pattern',
         }
         if (missing.length === 0) familyRecords.push(record)
         if (missing.length > 0) {
@@ -238,7 +254,7 @@ const CONTROLLER_CODE = { f1: 0, f2: 1, lx: 2, l4: 3, h7: 4 }
 // register, the bits that select the two-bank arrangement and the control bit
 // that names the second bank, and does not move any offset it already had.
 const MASK_MAGIC = 0x4b534d46
-const MASK_VERSION = 2
+const MASK_VERSION = 3
 const MASK_ENTRY_SIZE = 32
 const MASK_FOOTER_SIZE = 16
 
@@ -251,6 +267,9 @@ function encodeFamilies(families) {
     Buffer.from(String(family.id).slice(0, MAX_ID_LEN), 'utf8').copy(records, at, 0, MAX_ID_LEN)
     records.writeUInt8(family.controller ?? 0xff, at + 16)
     records.writeUInt8(family.flags ?? 0, at + 17)
+    // The record's spare byte: zero says one erase unit covers the whole part,
+    // one says the erase unit is a stepped sector map.
+    records.writeUInt8(family.sectorUniform === false ? 1 : 0, at + 18)
     records.writeUInt32LE((family.page ?? 0) >>> 0, at + 20)
     records.writeUInt32LE((family.pageDual ?? 0) >>> 0, at + 24)
     records.writeUInt32LE((family.regsBase ?? 0) >>> 0, at + 28)
@@ -267,6 +286,12 @@ function encodeFamilies(families) {
       maskAt + 20,
     )
     masks.writeUInt32LE((family.crBker ?? 0) >>> 0, maskAt + 24)
+    masks.writeUInt32LE(
+      ((family.maxFlashKb ?? 0) & 0xffff) |
+        (family.optrDualBitClear ? 1 << 16 : 0) |
+        ((family.dualAboveKb ?? 0) << 17),
+      maskAt + 28,
+    )
   })
   const maskFooter = Buffer.alloc(MASK_FOOTER_SIZE)
   maskFooter.writeUInt32LE(MASK_MAGIC, 0)

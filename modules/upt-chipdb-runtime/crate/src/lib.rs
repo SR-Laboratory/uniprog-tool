@@ -15,13 +15,18 @@ const FOOTER_SIZE: usize = 12;
 const MASK_MAGIC: u32 = 0x4b53_4d46;
 /// The only layout of that segment this reader understands.
 ///
-/// A file written for the first layout carries none of the option-register
+/// A file written for an earlier layout carries none of the option-register
 /// numbers below, so it reads as no family table at all rather than as a table
-/// whose bank arrangement is unknown.
-const MASK_VERSION: u32 = 2;
+/// whose bank arrangement is unknown. The third layout adds the family's largest
+/// capacity, the rule that some parts are two-bank whatever their option word
+/// says, and the polarity of the option bit, in the word the second layout kept
+/// free; no offset moved, and a file without them reads as no table rather than
+/// as one whose capacities are zero.
+const MASK_VERSION: u32 = 3;
 /// Eight words per family: busy, error, page erase, mass erase, the address of
 /// the option register, the two bits that select the two-bank arrangement, the
-/// control bit that names the second bank, and a word kept for the next value.
+/// control bit that names the second bank, and one word holding the family's
+/// largest capacity and the rule that reads the option word.
 const MASK_ENTRY_SIZE: usize = 32;
 /// Magic, byte length, count and the segment's own version.
 const MASK_FOOTER_SIZE: usize = 16;
@@ -66,6 +71,23 @@ pub struct FamilyRecord {
     /// Control bit that names the second bank, zero when the family has no such
     /// bit described.
     pub cr_bker: u32,
+    /// Largest capacity the family has, in KiB.
+    ///
+    /// Zero for a family whose record predates the field. A family that reads
+    /// its capacity from the part needs it: a register value above the family's
+    /// largest part is not a capacity, and a part at that value selects its bank
+    /// arrangement with the family's top-part rule.
+    pub max_flash_kb: u32,
+    /// Whether the option bit selects the two-bank arrangement by reading clear.
+    pub optr_dual_bit_clear: bool,
+    /// Capacity above which the part is always in the two-bank arrangement, in
+    /// KiB, zero when the family has no such rule.
+    pub dual_above_kb: u32,
+    /// Whether one erase unit covers the whole part at one size.
+    ///
+    /// False for a family whose erase unit is a stepped sector map: `page` is
+    /// the smallest sector there, not the unit the address is divided by.
+    pub sector_uniform: bool,
 }
 
 impl FamilyRecord {
@@ -138,6 +160,15 @@ impl FamilyRecord {
         if self.optr_dual_bit != 0 && self.cr_bker == 0 {
             missing.push("cr_bker");
         }
+        // The erase reads the part's capacity and compares it with the family's
+        // largest part, so both the register it is read from and the value it is
+        // compared against have to travel with the option bit.
+        if self.optr_dual_bit != 0 && self.size_reg == 0 {
+            missing.push("size_reg");
+        }
+        if self.optr_dual_bit != 0 && self.max_flash_kb == 0 {
+            missing.push("max_flash_kb");
+        }
         missing
     }
 
@@ -204,7 +235,7 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
                 file[at + offset + 3],
             ])
         };
-        let [sr_bsy_mask, sr_error_mask, cr_page_erase, cr_mass_erase, optr_reg, bits, cr_bker, _] =
+        let [sr_bsy_mask, sr_error_mask, cr_page_erase, cr_mass_erase, optr_reg, bits, cr_bker, option_rule] =
             *mask;
         out.push(FamilyRecord {
             device_id: String::from_utf8_lossy(&raw_id[..end]).into_owned(),
@@ -223,6 +254,12 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
             optr_dual_bit: bits as u8,
             optr_dual_bit_small: (bits >> 8) as u8,
             cr_bker,
+            max_flash_kb: option_rule & 0xFFFF,
+            optr_dual_bit_clear: option_rule & (1 << 16) != 0,
+            dual_above_kb: option_rule >> 17,
+            // Byte 18 is the record's own spare slot; the code is 0 for one
+            // erase unit and 1 for the stepped sector map.
+            sector_uniform: file[at + 18] == 0,
         });
     }
     out
@@ -1875,7 +1912,13 @@ mod family_table_tests {
                 record.optr_reg,
                 u32::from(record.optr_dual_bit) | (u32::from(record.optr_dual_bit_small) << 8),
                 record.cr_bker,
-                0,
+                (record.max_flash_kb & 0xFFFF)
+                    | if record.optr_dual_bit_clear {
+                        1 << 16
+                    } else {
+                        0
+                    }
+                    | (record.dual_above_kb << 17),
             ] {
                 masks.extend_from_slice(&mask.to_le_bytes());
             }
@@ -1892,6 +1935,7 @@ mod family_table_tests {
             raw[..id.len()].copy_from_slice(id);
             raw[16] = record.controller;
             raw[17] = record.flags;
+            raw[18] = u8::from(!record.sector_uniform);
             raw[20..24].copy_from_slice(&record.page.to_le_bytes());
             raw[24..28].copy_from_slice(&record.page_dual.to_le_bytes());
             raw[28..32].copy_from_slice(&record.regs_base.to_le_bytes());
@@ -1923,6 +1967,10 @@ mod family_table_tests {
             optr_dual_bit: 22,
             optr_dual_bit_small: 0,
             cr_bker: 0x0000_0800,
+            max_flash_kb: 2048,
+            optr_dual_bit_clear: false,
+            dual_above_kb: 0,
+            sector_uniform: true,
         }
     }
 
@@ -1991,6 +2039,40 @@ mod family_table_tests {
         assert_eq!(parsed[0].optr_dual_bit, 22);
         assert_eq!(parsed[0].optr_dual_bit_small, 0);
         assert_eq!(parsed[0].cr_bker, 0x0000_0800);
+        assert_eq!(parsed[0].max_flash_kb, 2048);
+        assert!(!parsed[0].optr_dual_bit_clear);
+        assert_eq!(parsed[0].dual_above_kb, 0);
+        assert!(parsed[0].sector_uniform);
+    }
+
+    #[test]
+    fn the_words_that_read_the_option_word_survive_the_round_trip() {
+        // The largest capacity, the polarity of the bit and the capacity above
+        // which the part is always two-bank share one word. A reader that took
+        // them apart at the wrong offsets would answer a different arrangement
+        // for the same part.
+        let mut record = sample();
+        record.max_flash_kb = 2048;
+        record.optr_dual_bit_clear = true;
+        record.dual_above_kb = 1024;
+        record.sector_uniform = false;
+        let parsed = parse_families(&tail(&[record.clone()]));
+        assert_eq!(parsed[0].max_flash_kb, 2048);
+        assert!(parsed[0].optr_dual_bit_clear);
+        assert_eq!(parsed[0].dual_above_kb, 1024);
+        assert!(!parsed[0].sector_uniform);
+        assert_eq!(parsed[0], record);
+    }
+
+    #[test]
+    fn a_two_bank_family_without_its_largest_capacity_is_named() {
+        // The erase compares the capacity it reads with the family's largest
+        // part, so the value has to travel with the option bit.
+        let mut record = sample();
+        record.max_flash_kb = 0;
+        assert_eq!(record.missing_fields(), vec!["max_flash_kb"]);
+        record.max_flash_kb = 2048;
+        assert!(record.missing_fields().is_empty(), "{record:?}");
     }
 
     #[test]
@@ -2097,6 +2179,10 @@ mod family_completeness_tests {
             optr_dual_bit: 0,
             optr_dual_bit_small: 0,
             cr_bker: 0,
+            max_flash_kb: 1024,
+            optr_dual_bit_clear: false,
+            dual_above_kb: 0,
+            sector_uniform: true,
         }
     }
 

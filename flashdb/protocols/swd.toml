@@ -249,6 +249,18 @@ name = "F42x/43x"
 sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
+max_flash_kb = 2048
+# OPTCR, the option word: base 0x40023C00 + 0x14 (stm32f2x.c:128, :134)
+optr_reg = 0x40023C14
+# OPTCR_DB1M, bit 30 of OPTCR (stm32f2x.c:166, read at :1147)
+optr_dual_bit = 30
+# Above 1024 KiB the part is two-bank whatever the option word says
+# (stm32f2x.c:1147, the "flash_size_in_kb > 1024" half of the condition)
+dual_above_kb = 1024
+# The second bank is named by sector number 16 and up: SNB bit 4, which lands
+# at control bit 7 through FLASH_SNB(a) = a << 3 (stm32f2x.c:633, :149, :638).
+# There is no separate bank bit in this control register.
+cr_bker = 0x00000080
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_420]
@@ -511,6 +523,12 @@ max_flash_kb = 2048
 sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
+# The same option word and the same rule as the F42x/43x entry: one branch of
+# the reference reads both parts (stm32f2x.c:1140-1154, OPTCR at :134).
+optr_reg = 0x40023C14
+optr_dual_bit = 30
+dual_above_kb = 1024
+cr_bker = 0x00000080
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_435]
@@ -894,6 +912,15 @@ max_flash_kb = 2048
 sector_max_kb = 256
 page = 32768
 size_reg = 0x1FF0F442
+# OPTCR again (stm32f2x.c:128, :134)
+optr_reg = 0x40023C14
+# It is OPTCR_NDBANK, bit 29, and it names the single-bank arrangement: the
+# two-bank state is the bit reading clear (stm32f2x.c:165, :1164-1171).
+optr_dual_bit = 29
+optr_dual_bit_clear = true
+# Sector numbering 16 and up for the second bank, as on the F42x/43x entry
+# (stm32f2x.c:633, :638; FLASH_SNB at :149).
+cr_bker = 0x00000080
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_452]
@@ -1148,6 +1175,14 @@ name = "STM32G0B/G0Cx"
 max_flash_kb = 512
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
+# flash_regs_base + 0x20, the offset the driver's register table gives OPTR
+# (stm32l4x.c:191; the part's base is stm32l4x.c:620, copied at :2015)
+optr_reg = 0x40022020
+# FLASH_G0_DUAL_BANK, BIT(21) (stm32l4x.h:62, tested at stm32l4x.c:2164)
+optr_dual_bit = 21
+# FLASH_BKER_G0, BIT(13): this family's second bank is named there rather than
+# at FLASH_BKER (stm32l4x.h:27, set at stm32l4x.c:2161, used at :1460)
+cr_bker = 0x00002000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_468]

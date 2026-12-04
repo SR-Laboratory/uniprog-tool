@@ -509,15 +509,46 @@ pub struct FlashFamily {
     pub page_single: u32,
     /// Erase unit when it reports two.
     pub page_dual: u32,
-    /// Address of the register that holds the part's stored option word.
-    pub optr_reg: u32,
-    /// Bit of that word that selects the two-bank arrangement at the family's
-    /// largest capacity.
-    pub optr_dual_bit: u8,
-    /// Bit that selects it on the smaller capacities.
-    pub optr_dual_bit_small: u8,
+    /// Address of the register that reports the part's flash capacity.
+    pub size_reg: u32,
+    /// Largest capacity the family has, in KiB. A register value above this is
+    /// not a capacity, and a part at this value is at the family's top part.
+    pub max_capacity_kb: u32,
+    /// Where the part stores its bank arrangement, when the family has one.
+    pub bank_option: Option<BankOption>,
     /// Control bit that names the second bank.
-    pub cr_bker: u32,
+    pub bank_select: u32,
+    /// Whether one erase unit covers the whole part at one size.
+    ///
+    /// False for the families whose erase unit is a stepped sector map: their
+    /// page number is not a capacity divided by a page size, so no single page
+    /// size describes an erase there.
+    pub sector_uniform: bool,
+}
+
+/// What a family says about its erase map and its bank arrangement.
+///
+/// The erase unit, the register the part reports its capacity in and the option
+/// word are one description, so they arrive together rather than one argument at
+/// a time: a caller that sends the option bit without the capacity register has
+/// described half an erase, and [`FlashFamily::with_banks`] names the missing
+/// half instead of defaulting it.
+#[derive(Debug, Clone, Copy)]
+pub struct FamilyBanks {
+    /// Erase unit when the part reports one bank.
+    pub page_single: u32,
+    /// Erase unit when it reports two.
+    pub page_dual: u32,
+    /// Address of the register that reports the part's flash capacity, in KiB.
+    pub size_reg: u32,
+    /// Largest capacity the family has, in KiB.
+    pub max_capacity_kb: u32,
+    /// Where the part stores its arrangement, when the family has a choice.
+    pub option: Option<BankOption>,
+    /// Control bit that names the second bank, zero when none is described.
+    pub bank_select: u32,
+    /// Whether one erase unit covers the whole part at one size.
+    pub sector_uniform: bool,
 }
 
 impl FlashFamily {
@@ -556,33 +587,43 @@ impl FlashFamily {
             cr_page_erase: required("cr_page_erase", cr_page_erase)?,
             page_single: 0,
             page_dual: 0,
-            optr_reg: 0,
-            optr_dual_bit: 0,
-            optr_dual_bit_small: 0,
-            cr_bker: 0,
+            size_reg: 0,
+            max_capacity_kb: 0,
+            bank_option: None,
+            bank_select: 0,
+            sector_uniform: true,
         })
     }
 
-    /// Add the two-bank description, as the family table carries it.
+    /// Add what the family says about its erase map and its bank arrangement.
     ///
-    /// A family with no option bit leaves every number at zero and is erased
-    /// exactly as this path has always erased it.
-    pub fn with_bank_option(
-        mut self,
-        page_single: u32,
-        page_dual: u32,
-        optr_reg: u32,
-        optr_dual_bit: u8,
-        optr_dual_bit_small: u8,
-        cr_bker: u32,
-    ) -> Self {
-        self.page_single = page_single;
-        self.page_dual = page_dual;
-        self.optr_reg = optr_reg;
-        self.optr_dual_bit = optr_dual_bit;
-        self.optr_dual_bit_small = optr_dual_bit_small;
-        self.cr_bker = cr_bker;
-        self
+    /// A family with no option bit leaves the arrangement fields at zero and is
+    /// erased exactly as this path has always erased it. A family that does carry
+    /// one is refused unless the capacity register, the largest capacity and the
+    /// bit that names the second bank travel with it: the alternative is an erase
+    /// that divides by a page size read from nowhere.
+    pub fn with_banks(mut self, banks: FamilyBanks) -> Result<Self, SwdError> {
+        self.page_single = banks.page_single;
+        self.page_dual = banks.page_dual;
+        self.size_reg = banks.size_reg;
+        self.max_capacity_kb = banks.max_capacity_kb;
+        self.bank_option = banks.option;
+        self.bank_select = banks.bank_select;
+        self.sector_uniform = banks.sector_uniform;
+        if self.bank_option.is_some() {
+            let named =
+                |field: &'static str| Err(SwdError::new("family", format!("missing {field}")));
+            if self.size_reg == 0 {
+                return named("size_reg");
+            }
+            if self.max_capacity_kb == 0 {
+                return named("max_capacity_kb");
+            }
+            if self.bank_select == 0 {
+                return named("cr_bker");
+            }
+        }
+        Ok(self)
     }
 
     /// What this family's two-bank arrangement changes about an erase.
@@ -591,31 +632,34 @@ impl FlashFamily {
     /// count are then fixed properties of the part, which is the arrangement the
     /// erase path has always assumed.
     ///
-    /// `capacity_kb` and `full_capacity` are what the caller knows about the part
-    /// in front of it. They are not read here: the description carries the
-    /// capacity register's address, but nothing in this path reads it, so a
-    /// caller that cannot supply them gets a refusal naming them rather than a
-    /// page size taken from the wrong arrangement.
-    pub fn erase_geometry(
-        &self,
-        capacity_kb: Option<u32>,
-        full_capacity: Option<bool>,
-    ) -> Option<EraseGeometry> {
-        if self.optr_dual_bit == 0 {
-            return None;
+    /// The part's capacity is not part of this: the description carries the
+    /// register it is read from, and the erase path reads it before it decides
+    /// anything, so a part that reports no usable capacity is refused there
+    /// rather than served a page size taken from the other arrangement.
+    ///
+    /// A family whose erase unit is a stepped sector map is refused by name. Its
+    /// page number is not the address divided by one page size, so handing it a
+    /// geometry would name pages the controller does not have.
+    pub fn erase_geometry(&self) -> Result<Option<EraseGeometry>, SwdError> {
+        let Some(option) = self.bank_option else {
+            return Ok(None);
+        };
+        if !self.sector_uniform {
+            return Err(SwdError::new(
+                "erase",
+                "this family's erase unit is a stepped sector map rather than one page \
+                 size, which the page numbering here does not describe (sector_map)"
+                    .to_string(),
+            ));
         }
-        Some(EraseGeometry {
+        Ok(Some(EraseGeometry {
             page_single: self.page_single,
             page_dual: self.page_dual,
-            bank_option: Some(BankOption {
-                register: self.optr_reg,
-                dual_bit: self.optr_dual_bit,
-                small_bit: self.optr_dual_bit_small,
-            }),
-            bank_select: self.cr_bker,
-            capacity_kb,
-            full_capacity,
-        })
+            bank_option: Some(option),
+            bank_select: self.bank_select,
+            size_reg: self.size_reg,
+            max_capacity_kb: self.max_capacity_kb,
+        }))
     }
 
     /// The register description and masks these numbers name.
@@ -646,6 +690,20 @@ pub struct BankOption {
     /// Bit that selects it on the smaller capacities, zero when one bit decides
     /// at every capacity.
     pub small_bit: u8,
+    /// Whether the bit selects the two-bank arrangement by reading clear.
+    ///
+    /// Not every family writes the choice as a set bit: the parts whose option
+    /// word names the single-bank arrangement instead answer the other way
+    /// round, and a description that only knows "bit set means two banks" reads
+    /// their default as the arrangement they are not in.
+    pub dual_bit_clear: bool,
+    /// Capacity above which the part is always in the two-bank arrangement, in
+    /// KiB, zero when the family has no such rule.
+    ///
+    /// The largest parts of a family can be two-bank whatever their option word
+    /// says, because the choice the word carries only exists on the parts whose
+    /// capacity is below the top one.
+    pub dual_above_kb: u32,
 }
 
 impl BankOption {
@@ -653,23 +711,13 @@ impl BankOption {
     ///
     /// One bit answers for the whole family when only one is named. When two are
     /// named, the part's capacity relative to the family's largest decides which
-    /// one applies, and a caller that cannot say is refused: the other bit reads
-    /// as the other arrangement, and the erase then takes its page size.
-    fn bit_for(&self, full_capacity: Option<bool>) -> Result<u8, SwdError> {
-        if self.small_bit == 0 {
-            return Ok(self.dual_bit);
+    /// one applies; that relation is answered by the capacity the erase path
+    /// reads, so this cannot be asked of a description that has none.
+    fn bit_for(&self, full_capacity: bool) -> u8 {
+        if self.small_bit == 0 || full_capacity {
+            return self.dual_bit;
         }
-        match full_capacity {
-            Some(true) => Ok(self.dual_bit),
-            Some(false) => Ok(self.small_bit),
-            None => Err(SwdError::new(
-                "family",
-                "this family selects its two-bank arrangement with one of two option \
-                 bits, and which one applies depends on the part's capacity, which \
-                 the description does not carry (missing full_capacity)"
-                    .to_string(),
-            )),
-        }
+        self.small_bit
     }
 }
 
@@ -689,10 +737,10 @@ pub struct EraseGeometry {
     pub bank_option: Option<BankOption>,
     /// Control bit that names the second bank, zero when none is described.
     pub bank_select: u32,
-    /// Capacity the caller read from the part, in KiB.
-    pub capacity_kb: Option<u32>,
-    /// Whether the part is at the family's largest capacity.
-    pub full_capacity: Option<bool>,
+    /// Address of the register that reports the part's flash capacity, in KiB.
+    pub size_reg: u32,
+    /// Largest capacity the family has, in KiB.
+    pub max_capacity_kb: u32,
 }
 
 /// The arrangement one erase actually runs under.
@@ -898,8 +946,9 @@ impl<'a> InternalFlash<'a> {
     ///
     /// Read once per erase because the answer is the part's, not the caller's: a
     /// description that names an option bit makes the page size depend on what
-    /// the part reports there. A description that names none keeps the fixed
-    /// page size this path was written with.
+    /// the part reports there, and on the capacity it reports in its size
+    /// register. A description that names none keeps the fixed page size this
+    /// path was written with.
     ///
     /// A zero page is refused here rather than divided by: the value arrives
     /// from a caller that is free to pass anything, and a division by zero
@@ -919,10 +968,16 @@ impl<'a> InternalFlash<'a> {
             });
         };
 
+        // Read before the arrangement is decided rather than after: which option
+        // bit applies is a question about the part's capacity on the families
+        // that have two, and the page number of the second bank starts at half
+        // of it. One read answers both, and a part that reports no usable
+        // capacity is refused before anything is written.
+        let capacity_kb = self.read_capacity(geometry.size_reg, geometry.max_capacity_kb)?;
         let two_banks = match geometry.bank_option {
             None => false,
             Some(option) => {
-                let bit = option.bit_for(geometry.full_capacity)?;
+                let bit = option.bit_for(capacity_kb == geometry.max_capacity_kb);
                 if bit >= 32 {
                     return Err(SwdError::new(
                         "family",
@@ -930,7 +985,13 @@ impl<'a> InternalFlash<'a> {
                     ));
                 }
                 let word = self.port.read(option.register)?;
-                word & (1u32 << bit) != 0
+                let set = word & (1u32 << bit) != 0;
+                // A family whose word names the one-bank arrangement answers the
+                // other way round, and one whose largest capacity is always
+                // two-bank answers the same way whatever the bit says.
+                let from_word = if option.dual_bit_clear { !set } else { set };
+                let forced = option.dual_above_kb != 0 && capacity_kb > option.dual_above_kb;
+                from_word || forced
             }
         };
         let page = if two_banks {
@@ -954,16 +1015,7 @@ impl<'a> InternalFlash<'a> {
 
         // The page number restarts in the second bank, so the boundary has to be
         // known before the first page of that bank is named. It is half the
-        // part's capacity, and neither number is in the description.
-        let capacity_kb = geometry.capacity_kb.ok_or_else(|| {
-            SwdError::new(
-                "erase",
-                "this part reports two banks, and the second bank's page numbering \
-                 starts at half its capacity, which the description does not carry \
-                 (missing capacity_kb)"
-                    .to_string(),
-            )
-        })?;
+        // part's capacity, which was read above.
         if geometry.bank_select == 0 {
             return Err(SwdError::new(
                 "erase",
@@ -985,6 +1037,54 @@ impl<'a> InternalFlash<'a> {
             bank1_pages,
             bank_select: geometry.bank_select,
         })
+    }
+
+    /// Read the capacity the part reports, in KiB.
+    ///
+    /// The part answers with one halfword at the address the family table names,
+    /// and the value is a count of KiB rather than of bytes: the L4 driver reads
+    /// it with a sixteen bit access and divides it by a page size given in KiB
+    /// (`stm32l4x.c:2081`, `:2099`, `:2126`), and the F2 driver does the same
+    /// (`stm32f2x.c:1117`, `:1134`).
+    ///
+    /// This transport reads words, so the halfword is taken out of the word that
+    /// contains it. The address is aligned down first rather than passed as it
+    /// stands: an unaligned read is not a place this layer can ask for, and the
+    /// halfword within the word is the one the address selects.
+    ///
+    /// Zero and a value above the family's largest capacity are refused by name.
+    /// Both are what a part with an unprogrammed or nonsensical register
+    /// answers, and the reference drivers treat them as "not a size" too
+    /// (`stm32l4x.c:2085`, `stm32f2x.c:1121`); here the answer is a refusal
+    /// rather than the family's largest part, because a page size taken from a
+    /// capacity nobody reported erases pages the part does not have.
+    fn read_capacity(&mut self, register: u32, max_capacity_kb: u32) -> Result<u32, SwdError> {
+        if register & 1 != 0 {
+            return Err(SwdError::new(
+                "erase",
+                format!(
+                    "the size register 0x{register:08X} is not on a halfword boundary, so \
+                     the capacity cannot be read from it"
+                ),
+            ));
+        }
+        let word = self.port.read(register & !3)?;
+        let reported = if register & 2 == 0 {
+            word & 0xFFFF
+        } else {
+            word >> 16
+        };
+        if reported == 0 || reported > max_capacity_kb {
+            return Err(SwdError::new(
+                "erase",
+                format!(
+                    "the size register 0x{register:08X} reports {reported} KiB, which is not a \
+                     capacity of a part whose family reaches {max_capacity_kb} KiB \
+                     (capacity_kb)"
+                ),
+            ));
+        }
+        Ok(reported)
     }
 
     /// Tell the driver how many bytes the part takes per programming step.
@@ -1831,6 +1931,9 @@ pub(crate) mod tests {
     /// Where the option word of a part in the L4 block is read.
     const OPTR: u32 = 0x4002_2020;
 
+    /// Where a part of that family reports its capacity, in KiB.
+    const SIZE_REG: u32 = 0x1FFF_75E0;
+
     /// The arrangement a family with one selecting bit describes.
     fn one_bit_geometry(page_single: u32, page_dual: u32) -> EraseGeometry {
         EraseGeometry {
@@ -1840,11 +1943,18 @@ pub(crate) mod tests {
                 register: OPTR,
                 dual_bit: 22,
                 small_bit: 0,
+                dual_bit_clear: false,
+                dual_above_kb: 0,
             }),
             bank_select: 0x0000_0800,
-            capacity_kb: Some(1024),
-            full_capacity: None,
+            size_reg: SIZE_REG,
+            max_capacity_kb: 2048,
         }
+    }
+
+    /// Key the part's reported capacity into the fake's memory, in KiB.
+    fn report_capacity(port: &FakePort, kb: u16) {
+        port.set_word(SIZE_REG & !3, u32::from(kb));
     }
 
     /// The control values an erase wrote, in order.
@@ -1865,6 +1975,7 @@ pub(crate) mod tests {
         // the two-bank one is page 0 of the second bank of 2048 byte pages.
         let dual = FakePort::default();
         dual.set_word(OPTR, 1 << 22);
+        report_capacity(&dual, 1024);
         let registers = l4_registers();
         let (outcome, writes) = dual.run_with(registers, 8192, |flash| {
             flash.set_erase_geometry(Some(one_bit_geometry(4096, 2048)));
@@ -1880,6 +1991,7 @@ pub(crate) mod tests {
 
         let single = FakePort::default();
         single.set_word(OPTR, 0);
+        report_capacity(&single, 1024);
         let (outcome, writes) = single.run_with(registers, 8192, |flash| {
             flash.set_erase_geometry(Some(one_bit_geometry(4096, 2048)));
             flash.erase_page(0x0808_0000)
@@ -1906,6 +2018,7 @@ pub(crate) mod tests {
         for (word, pages) in [(0u32, 1usize), (1 << 22, 2)] {
             let port = FakePort::default();
             port.set_word(OPTR, word);
+            report_capacity(&port, 1024);
             let (outcome, writes) = port.run_with(registers, 4096, |flash| {
                 flash.set_erase_geometry(Some(one_bit_geometry(4096, 2048)));
                 flash.erase_range(0x0800_0000, 4096, &mut |_, _| {})
@@ -1920,25 +2033,44 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_two_bank_part_without_its_capacity_is_refused_by_name() {
-        // Half the capacity is where the second bank's numbering starts, and the
-        // description carries the capacity register's address rather than its
-        // value. A guess here erases the wrong page of the wrong bank.
+    fn a_capacity_of_zero_is_refused_by_name_before_anything_is_written() {
+        // The register answers with a halfword; an erased or unprogrammed one
+        // reads as zero, which is not a capacity. Half the capacity is where the
+        // second bank's numbering starts, so a guess here erases the wrong page
+        // of the wrong bank.
         let port = FakePort::default();
         port.set_word(OPTR, 1 << 22);
+        // No capacity keyed in at all: the fake answers zero for any address it
+        // does not know.
         let registers = l4_registers();
         let (outcome, writes) = port.run_with(registers, 8192, |flash| {
-            let mut geometry = one_bit_geometry(4096, 2048);
-            geometry.capacity_kb = None;
-            flash.set_erase_geometry(Some(geometry));
+            flash.set_erase_geometry(Some(one_bit_geometry(4096, 2048)));
             flash.erase_page(0x0808_0000)
         });
-        let error = outcome.expect_err("a two-bank part without a capacity must be refused");
+        let error = outcome.expect_err("a part that reports no capacity must be refused");
         assert!(error.detail.contains("capacity_kb"), "{error}");
-        // Refused before the block was touched: the only access the part saw is
-        // the option word being read, which is what its arrangement comes from.
+        assert!(error.detail.contains("reports 0 KiB"), "{error}");
         assert!(writes.is_empty());
-        assert_eq!(port.reads(), vec![OPTR]);
+        // Only the capacity word was read: the option word was never reached.
+        assert_eq!(port.reads(), vec![SIZE_REG & !3]);
+    }
+
+    #[test]
+    fn a_capacity_above_the_family_is_refused_by_name_before_anything_is_written() {
+        // 4096 KiB is beyond the largest part of this family. Reading it as a
+        // capacity would put the bank boundary above where the part's flash ends.
+        let port = FakePort::default();
+        port.set_word(OPTR, 1 << 22);
+        report_capacity(&port, 4096);
+        let registers = l4_registers();
+        let (outcome, writes) = port.run_with(registers, 8192, |flash| {
+            flash.set_erase_geometry(Some(one_bit_geometry(4096, 2048)));
+            flash.erase_page(0x0808_0000)
+        });
+        let error = outcome.expect_err("a capacity beyond the family must be refused");
+        assert!(error.detail.contains("reports 4096 KiB"), "{error}");
+        assert!(writes.is_empty());
+        assert_eq!(port.reads(), vec![SIZE_REG & !3]);
     }
 
     #[test]
@@ -1947,6 +2079,7 @@ pub(crate) mod tests {
         // bank erases that page of the first bank instead.
         let port = FakePort::default();
         port.set_word(OPTR, 1 << 22);
+        report_capacity(&port, 1024);
         let registers = l4_registers();
         let (outcome, writes) = port.run_with(registers, 8192, |flash| {
             let mut geometry = one_bit_geometry(4096, 2048);
@@ -1960,12 +2093,70 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_family_with_two_selecting_bits_needs_the_capacity_relation() {
-        // The bit that selects the arrangement differs between the largest parts
-        // and the smaller ones, so a caller that cannot say which it has is
-        // refused rather than answered with the family's largest-part bit.
+    fn the_capacity_side_chooses_the_page_size_and_the_bank_count() {
+        // Two selecting bits, one for the family's largest capacity and one for
+        // the parts below it. The capacity read from the part decides which one
+        // applies, and with it the page size and whether a second bank exists at
+        // all: 2048 KiB is two banks of 2048 byte pages, 1024 KiB is too when
+        // bit 21 says so, and 512 KiB with the bit clear is one bank of 4096.
+        let registers = l4_registers();
+        let geometry = || {
+            let mut geometry = one_bit_geometry(4096, 2048);
+            if let Some(option) = geometry.bank_option.as_mut() {
+                option.small_bit = 21;
+            }
+            geometry
+        };
+
+        // Largest part, its own bit set: two banks of 2048, boundary at 1 MiB.
+        let port = FakePort::default();
+        port.set_word(OPTR, 1 << 22);
+        report_capacity(&port, 2048);
+        let (outcome, writes) = port.run_with(registers, 8192, |flash| {
+            flash.set_erase_geometry(Some(geometry()));
+            flash.erase_page(0x0810_0000)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let largest = control_writes(&writes, registers.control)[0];
+        assert_eq!(largest, 0x0000_0002 | 0x0000_0800, "{largest:08X}");
+
+        // Half the family's capacity, its own bit set: two banks of 2048, and
+        // the boundary is now at 512 KiB, so the same address is one bank along.
         let port = FakePort::default();
         port.set_word(OPTR, 1 << 21);
+        report_capacity(&port, 1024);
+        let (outcome, writes) = port.run_with(registers, 8192, |flash| {
+            flash.set_erase_geometry(Some(geometry()));
+            flash.erase_page(0x0808_0000)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let smaller = control_writes(&writes, registers.control)[0];
+        assert_eq!(smaller, 0x0000_0002 | 0x0000_0800, "{smaller:08X}");
+
+        // Below the top capacity with its own bit clear: one bank of 4096 byte
+        // pages, so 256 KiB into the part is page 64 of the only bank.
+        let port = FakePort::default();
+        port.set_word(OPTR, 0);
+        report_capacity(&port, 512);
+        let (outcome, writes) = port.run_with(registers, 8192, |flash| {
+            flash.set_erase_geometry(Some(geometry()));
+            flash.erase_page(0x0804_0000)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let single = control_writes(&writes, registers.control)[0];
+        assert_eq!(single, 0x0000_0002 | (64 << 3), "{single:08X}");
+        assert_ne!(single, largest);
+    }
+
+    #[test]
+    fn the_largest_parts_bit_is_not_read_on_a_smaller_part() {
+        // A 1 MiB part of a 2 MiB family describes its arrangement with bit 21.
+        // Bit 22 is that part's largest sibling's bit, and reading it here would
+        // answer the other arrangement: the test sets only bit 22, so a reader
+        // that took the family's first bit would report two banks.
+        let port = FakePort::default();
+        port.set_word(OPTR, 1 << 22);
+        report_capacity(&port, 1024);
         let registers = l4_registers();
         let (outcome, writes) = port.run_with(registers, 8192, |flash| {
             let mut geometry = one_bit_geometry(8192, 4096);
@@ -1975,9 +2166,9 @@ pub(crate) mod tests {
             flash.set_erase_geometry(Some(geometry));
             flash.erase_page(0x0800_0000)
         });
-        let error = outcome.expect_err("two selecting bits without a capacity must be refused");
-        assert!(error.detail.contains("full_capacity"), "{error}");
-        assert!(writes.is_empty());
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let writes = control_writes(&writes, registers.control);
+        assert_eq!(writes[0], 0x0000_0002, "{writes:X?}");
     }
 
     #[test]
@@ -1987,10 +2178,10 @@ pub(crate) mod tests {
         // answer is the other arrangement.
         let port = FakePort::default();
         port.set_word(OPTR, 1 << 21);
+        report_capacity(&port, 1024);
         let registers = l4_registers();
         let (outcome, writes) = port.run_with(registers, 8192, |flash| {
             let mut geometry = one_bit_geometry(8192, 4096);
-            geometry.full_capacity = Some(false);
             if let Some(option) = geometry.bank_option.as_mut() {
                 option.small_bit = 21;
             }
@@ -2003,6 +2194,106 @@ pub(crate) mod tests {
         // bit set.
         let writes = control_writes(&writes, registers.control);
         assert_eq!(writes[0], 0x0000_0002 | 0x0000_0800, "{writes:X?}");
+    }
+
+    #[test]
+    fn a_part_whose_word_names_the_one_bank_arrangement_is_read_the_other_way() {
+        // One family writes its choice the other way round: the bit set names
+        // the single-bank arrangement. A description that only knows "set means
+        // two banks" reads that part's default as two banks and halves its page
+        // size.
+        let registers = l4_registers();
+        let mut geometry = one_bit_geometry(4096, 2048);
+        if let Some(option) = geometry.bank_option.as_mut() {
+            option.dual_bit = 29;
+            option.dual_bit_clear = true;
+        }
+
+        // Bit clear is the two-bank arrangement: page 0 of the second bank.
+        let port = FakePort::default();
+        port.set_word(OPTR, 0);
+        report_capacity(&port, 2048);
+        let (outcome, writes) = port.run_with(registers, 8192, |flash| {
+            flash.set_erase_geometry(Some(geometry));
+            flash.erase_page(0x0808_0000)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let writes = control_writes(&writes, registers.control);
+        assert_eq!(writes[0], 0x0000_0002 | 0x0000_0800, "{writes:X?}");
+
+        // Bit set is the single-bank arrangement: page 128 of 4096 byte pages.
+        let port = FakePort::default();
+        port.set_word(OPTR, 1 << 29);
+        report_capacity(&port, 2048);
+        let (outcome, writes) = port.run_with(registers, 8192, |flash| {
+            flash.set_erase_geometry(Some(geometry));
+            flash.erase_page(0x0808_0000)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let writes = control_writes(&writes, registers.control);
+        assert_eq!(writes[0], 0x0000_0002 | (128 << 3), "{writes:X?}");
+    }
+
+    #[test]
+    fn a_capacity_above_the_threshold_is_two_banks_whether_the_bit_is_set_or_not() {
+        // The largest parts of one family are two-bank whatever their word says,
+        // because the choice that word carries only exists below that capacity.
+        // Reading the bit alone would call such a part single-bank and erase the
+        // first bank's page twice.
+        let registers = l4_registers();
+        let mut geometry = one_bit_geometry(4096, 2048);
+        if let Some(option) = geometry.bank_option.as_mut() {
+            option.dual_above_kb = 1024;
+        }
+
+        let port = FakePort::default();
+        // The bit is clear, which below 1024 KiB would mean one bank.
+        port.set_word(OPTR, 0);
+        report_capacity(&port, 2048);
+        let (outcome, writes) = port.run_with(registers, 8192, |flash| {
+            flash.set_erase_geometry(Some(geometry));
+            flash.erase_page(0x0810_0000)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let writes = control_writes(&writes, registers.control);
+        assert_eq!(writes[0], 0x0000_0002 | 0x0000_0800, "{writes:X?}");
+    }
+
+    #[test]
+    fn a_family_whose_sector_map_is_not_one_page_size_is_refused_by_name() {
+        // The stepped map families number sectors 4 by 16 KiB, 1 by 64 KiB and
+        // the rest by 128 KiB or more, so dividing the address by one page size
+        // names sectors the controller does not have. The erase is refused rather
+        // than run against a page number this path cannot compute.
+        let family = FlashFamily::from_numbers(
+            Some(1),
+            Some(0x4002_3C00),
+            Some(2),
+            Some(0),
+            Some(0xF2),
+            Some(2),
+        )
+        .expect("family")
+        .with_banks(FamilyBanks {
+            page_single: 16_384,
+            page_dual: 16_384,
+            size_reg: 0x1FFF_7A22,
+            max_capacity_kb: 2048,
+            option: Some(BankOption {
+                register: 0x4002_3C14,
+                dual_bit: 30,
+                small_bit: 0,
+                dual_bit_clear: false,
+                dual_above_kb: 1024,
+            }),
+            bank_select: 0x0000_0080,
+            sector_uniform: false,
+        })
+        .expect("family");
+        let error = family
+            .erase_geometry()
+            .expect_err("a stepped sector map must be refused");
+        assert!(error.detail.contains("sector_map"), "{error}");
     }
 }
 
@@ -2683,6 +2974,10 @@ mod record_equivalence_tests {
             optr_dual_bit: 0,
             optr_dual_bit_small: 0,
             cr_bker: 0,
+            max_flash_kb: 0,
+            optr_dual_bit_clear: false,
+            dual_above_kb: 0,
+            sector_uniform: true,
         }
     }
 

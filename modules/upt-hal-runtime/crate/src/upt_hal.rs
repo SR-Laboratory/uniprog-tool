@@ -138,14 +138,24 @@ pub struct FlashFamily {
     pub page: u32,
     /// Erase unit when it reports two.
     pub page_dual: u32,
+    /// Address of the register that reports the part's flash capacity, in KiB.
+    pub size_reg: u32,
+    /// Largest capacity the family has, in KiB.
+    pub max_flash_kb: u32,
     /// Address of the register that holds the part's stored option word.
     pub optr_reg: u32,
     /// Bit of that word that selects the two-bank arrangement.
     pub optr_dual_bit: u8,
     /// Bit that selects it on the family's smaller capacities, or zero.
     pub optr_dual_bit_small: u8,
+    /// Whether that bit selects the arrangement by reading clear.
+    pub optr_dual_bit_clear: bool,
+    /// Capacity above which the part is always in the two-bank arrangement.
+    pub dual_above_kb: u32,
     /// Control bit that names the second bank, or zero.
     pub cr_bker: u32,
+    /// Whether one erase unit covers the whole part at one size.
+    pub sector_uniform: bool,
 }
 
 impl FlashFamily {
@@ -160,10 +170,15 @@ impl FlashFamily {
             "cr_page_erase": self.cr_page_erase,
             "page": self.page,
             "page_dual": self.page_dual,
+            "size_reg": self.size_reg,
+            "max_flash_kb": self.max_flash_kb,
             "optr_reg": self.optr_reg,
             "optr_dual_bit": self.optr_dual_bit,
             "optr_dual_bit_small": self.optr_dual_bit_small,
+            "optr_dual_bit_clear": self.optr_dual_bit_clear,
+            "dual_above_kb": self.dual_above_kb,
             "cr_bker": self.cr_bker,
+            "sector_uniform": self.sector_uniform,
         })
     }
 }
@@ -867,10 +882,15 @@ mod tests {
             cr_page_erase: 4,
             page: 1024,
             page_dual: 1024,
+            size_reg: 0x1FFF_7E0A,
+            max_flash_kb: 0,
             optr_reg: 0,
             optr_dual_bit: 0,
             optr_dual_bit_small: 0,
+            optr_dual_bit_clear: false,
+            dual_above_kb: 0,
             cr_bker: 0,
+            sector_uniform: true,
         };
 
         client
@@ -889,6 +909,7 @@ mod tests {
         // which unit it is.
         assert_eq!(op["family"]["page"], 1024);
         assert_eq!(op["family"]["page_dual"], 1024);
+        assert_eq!(op["family"]["size_reg"], 0x1FFF_7E0Au64);
         assert_eq!(op["family"]["optr_reg"], 0);
         assert_eq!(op["family"]["optr_dual_bit"], 0);
     }

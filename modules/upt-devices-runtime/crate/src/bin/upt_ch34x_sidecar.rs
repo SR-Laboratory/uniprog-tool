@@ -622,10 +622,15 @@ fn decode_page_size(op: &Value) -> Result<usize, String> {
 /// `controller` is the code the library writes into its family table (0 F1,
 /// 1 F2, 2 Lx, 3 L4, 4 H7). `block` is the programming width in bytes, and the
 /// three masks are the status bits that report work and failure and the control
-/// bits that select a page erase. The two page sizes and the option numbers are
-/// what the erase needs to take the part's own arrangement: they are zero for a
-/// family whose bank count is fixed, and the erase then behaves as it always
-/// has.
+/// bits that select a page erase. `size_reg` is where the part reports its
+/// capacity, in KiB, and `max_flash_kb` is the largest capacity the family has;
+/// the erase reads the first and refuses a value outside `1..=max`. `page`,
+/// `page_dual`, `optr_reg`, `optr_dual_bit`, `optr_dual_bit_small`,
+/// `optr_dual_bit_clear`, `dual_above_kb` and `cr_bker` are what the erase needs
+/// to take the part's own arrangement: they are zero for a family whose bank
+/// count is fixed, and the erase then behaves as it always has.
+/// `sector_uniform` is false for a family whose erase unit is a stepped sector
+/// map rather than one page size.
 fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFamily>, String> {
     let Some(value) = op.get("family") else {
         return Ok(None);
@@ -667,14 +672,35 @@ fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFam
         number("cr_page_erase"),
     )
     .map_err(|error| error.to_string())?;
-    Ok(Some(family.with_bank_option(
-        number("page").unwrap_or(0),
-        number("page_dual").unwrap_or(0),
-        number("optr_reg").unwrap_or(0),
-        bit("optr_dual_bit")?,
-        bit("optr_dual_bit_small")?,
-        number("cr_bker").unwrap_or(0),
-    )))
+    // A family without a selecting bit is a single-bank description, so the
+    // option numbers are not built at all: a zero bit is what the caller sends
+    // when there is nothing to select.
+    let dual_bit = bit("optr_dual_bit")?;
+    let option = (dual_bit != 0).then(|| upt_devices::stm32_flash::BankOption {
+        register: number("optr_reg").unwrap_or(0),
+        dual_bit,
+        small_bit: bit("optr_dual_bit_small").unwrap_or(0),
+        dual_bit_clear: value
+            .get("optr_dual_bit_clear")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        dual_above_kb: number("dual_above_kb").unwrap_or(0),
+    });
+    let family = family
+        .with_banks(upt_devices::stm32_flash::FamilyBanks {
+            page_single: number("page").unwrap_or(0),
+            page_dual: number("page_dual").unwrap_or(0),
+            size_reg: number("size_reg").unwrap_or(0),
+            max_capacity_kb: number("max_flash_kb").unwrap_or(0),
+            option,
+            bank_select: number("cr_bker").unwrap_or(0),
+            sector_uniform: value
+                .get("sector_uniform")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(Some(family))
 }
 
 fn handle_swd_read_word(
@@ -854,11 +880,18 @@ fn handle_swd_erase_internal(
     let mut port = ProgrammerPort { adapter, shape };
     let mut flash = upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
     // The part's own arrangement decides the erase unit and where the second
-    // bank's page numbering restarts. The description carries the register and
-    // the bit to ask the part; what it cannot supply is the part's capacity, so
-    // a two-bank part is refused by name rather than erased with a page size
-    // taken from the other arrangement.
-    flash.set_erase_geometry(family.and_then(|family| family.erase_geometry(None, None)));
+    // bank's page numbering restarts. The erase reads the part's capacity from
+    // the register the description names, so a family that describes no
+    // arrangement, or one whose erase unit is a stepped sector map, is acted on
+    // exactly as before while a two-bank part is erased by its own numbers.
+    let geometry = match family {
+        Some(family) => match family.erase_geometry() {
+            Ok(geometry) => geometry,
+            Err(error) => return error_response(id, INVALID_PARAMS, error.to_string()),
+        },
+        None => None,
+    };
+    flash.set_erase_geometry(geometry);
     match flash.erase_range(address, length, &mut |_, _| {}) {
         Ok(()) => success_response(id, json!({ "erased": length })),
         Err(error) => swd_error(id, "erase", error),
