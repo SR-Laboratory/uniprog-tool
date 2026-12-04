@@ -225,7 +225,7 @@ function collectEntries() {
           regsBase: Number(entry.regs_base ?? 0),
           regsBaseDualOffset: Number(entry.regs_base_dual_offset ?? 0),
           sizeReg: Number(entry.size_reg ?? 0),
-          block: Number(entry.block ?? 0),
+          block: Number(entry.block ?? WIDTH_OF_PROGRAM[entry.program] ?? 0),
           srBsyMask: Number(entry.sr_bsy_mask ?? 0),
           srErrorMask: Number(entry.sr_error_mask ?? 0),
           crPageErase: Number(entry.cr_page_erase ?? 0),
@@ -273,6 +273,11 @@ function collectEntries() {
 const FAMILY_MAGIC = 0x4c4d4146
 const FAMILY_ENTRY_SIZE = 40
 const FOOTER_SIZE = 12
+// A family says how wide one programming step is; the record carries it as a
+// byte count. A halfword step is two bytes by definition, so a family that names
+// its step does not have to repeat the number.
+const WIDTH_OF_PROGRAM = { halfword: 2, word: 4, quadword: 16, block: 0 }
+
 const CONTROLLER_CODE = { f1: 0, f2: 1, lx: 2, l4: 3, h7: 4 }
 
 // The controller masks travel in a segment of their own, written just in front
