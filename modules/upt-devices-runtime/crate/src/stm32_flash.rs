@@ -60,6 +60,124 @@ impl FlashRegisters {
 const KEY1: u32 = 0x4567_0123;
 const KEY2: u32 = 0xCDEF_89AB;
 
+/// Which flash controller a family carries.
+///
+/// The families differ by mechanism, not by numbers: where the start bit sits,
+/// whether the page is named by its address or by a number in the control
+/// register, and how wide one programming step is. Five controllers cover the
+/// twelve series, so the differences are implemented five times rather than
+/// twelve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stm32Controller {
+    /// F0, F1, F3: halfword programming, page erase by address, start bit 6.
+    F1,
+    /// F2, F4, F7: halfword programming, sector erase by number, start bit 16.
+    F2,
+    /// L0, L1: halfword programming, page erase by address.
+    Lx,
+    /// L4 and the families folded into its driver: quad-word programming.
+    L4,
+    /// H7 and H7RS: programming width per family, control register encoded per
+    /// part rather than by fixed bits.
+    H7,
+}
+
+impl Stm32Controller {
+    /// Bit that starts an erase.
+    ///
+    /// This is the field that made a shared register description wrong: the bit
+    /// is 6 on F0/F1/F3 and 16 on F2/F4/F7, so a description that assumed one
+    /// position would start an erase of whatever the address register happened
+    /// to hold on the other family.
+    pub const fn start_bit(self) -> u32 {
+        match self {
+            Self::F1 | Self::Lx => 1 << 6,
+            Self::F2 | Self::L4 => 1 << 16,
+            // H7 computes the whole control word per part; the bit is not
+            // reachable through this description and must not be guessed.
+            Self::H7 => 0,
+        }
+    }
+
+    /// Whether the page is identified by a number in the control register
+    /// rather than by an address in the address register.
+    pub const fn page_in_control(self) -> bool {
+        matches!(self, Self::F2 | Self::L4 | Self::H7)
+    }
+
+    /// Whether the controller needs a whole-word encode instead of fixed bits.
+    pub const fn encodes_control_per_part(self) -> bool {
+        matches!(self, Self::H7)
+    }
+}
+
+/// One family's flash parameters, all of them carried by data.
+///
+/// Nothing here is derived from a device id at run time: the values come from
+/// the family table that ships with the library. A family with a missing field
+/// must be refused rather than filled in with a plausible default.
+#[derive(Debug, Clone, Copy)]
+pub struct FamilyParams {
+    pub controller: Stm32Controller,
+    /// Base of the flash register block.
+    pub regs_base: u32,
+    /// Erase unit with the part configured as one bank.
+    pub page_single: u32,
+    /// Erase unit with both banks enabled; equal to `page_single` when the
+    /// family has no such choice.
+    pub page_dual: u32,
+    /// Where the part reports its flash size. Not diagnostics: the size decides
+    /// the page size on the families that split by capacity.
+    pub size_reg: u32,
+    /// Bytes written per programming step: 2 for the halfword controllers,
+    /// 16 or 32 for H7.
+    pub block: u32,
+}
+
+/// One family's parameters with every field present, as read from a table that
+/// could have been incomplete.
+///
+/// The caller builds this from data and gets an error naming the missing field,
+/// so a half-described family is refused instead of programmed through
+/// defaults.
+pub fn family_params(
+    controller: Option<Stm32Controller>,
+    regs_base: Option<u32>,
+    page_single: Option<u32>,
+    page_dual: Option<u32>,
+    size_reg: Option<u32>,
+    block: Option<u32>,
+) -> Result<FamilyParams, SwdError> {
+    let missing = |field: &'static str| SwdError::new("family", format!("missing {field}"));
+    Ok(FamilyParams {
+        controller: controller.ok_or_else(|| missing("controller"))?,
+        regs_base: regs_base.ok_or_else(|| missing("regs_base"))?,
+        page_single: page_single.ok_or_else(|| missing("page_single"))?,
+        page_dual: page_dual.ok_or_else(|| missing("page_dual"))?,
+        size_reg: size_reg.ok_or_else(|| missing("size_reg"))?,
+        block: block.ok_or_else(|| missing("block"))?,
+    })
+}
+
+impl FlashRegisters {
+    /// Build the register description from a family's data.
+    ///
+    /// The offsets are the same on every controller that has been checked: the
+    /// key register sits four bytes into the block, the status register twelve,
+    /// the control register sixteen and the address register twenty. Only the
+    /// block base differs, so it is the one number that comes from data here.
+    pub const fn from_family(params: &FamilyParams) -> Self {
+        Self {
+            key: params.regs_base + 0x04,
+            status: params.regs_base + 0x0C,
+            control: params.regs_base + 0x10,
+            address: params.regs_base + 0x14,
+            second_control: None,
+            page_in_control: params.controller.page_in_control(),
+        }
+    }
+}
+
 /// Lock bit in the control register; set means the controller is locked.
 const CONTROL_LOCK: u32 = 1 << 7;
 /// Start bit, which begins an erase.
@@ -744,5 +862,89 @@ mod tests {
         // touches the part.
         assert!(state.writes.borrow().is_empty());
         assert!(state.reads.borrow().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod family_tests {
+    use super::*;
+
+    fn params(controller: Stm32Controller, regs_base: u32) -> FamilyParams {
+        FamilyParams {
+            controller,
+            regs_base,
+            page_single: 2048,
+            page_dual: 2048,
+            size_reg: 0x1FFF_75E0,
+            block: if controller == Stm32Controller::H7 {
+                32
+            } else {
+                2
+            },
+        }
+    }
+
+    #[test]
+    fn the_register_block_is_offset_from_the_base_the_family_reports() {
+        // The three bases that exist across the twelve series. Getting this
+        // wrong writes the unlock keys into unrelated registers.
+        for (controller, base) in [
+            (Stm32Controller::F1, 0x4002_2000),
+            (Stm32Controller::Lx, 0x4002_3C00),
+            (Stm32Controller::F2, 0x4002_3C00),
+            (Stm32Controller::L4, 0x4002_2000),
+            (Stm32Controller::H7, 0x5200_2000),
+        ] {
+            let registers = FlashRegisters::from_family(&params(controller, base));
+            assert_eq!(registers.key, base + 0x04, "{controller:?} key");
+            assert_eq!(registers.status, base + 0x0C, "{controller:?} status");
+            assert_eq!(registers.control, base + 0x10, "{controller:?} control");
+            assert_eq!(registers.address, base + 0x14, "{controller:?} address");
+        }
+    }
+
+    #[test]
+    fn the_start_bit_is_not_the_same_on_every_controller() {
+        assert_eq!(Stm32Controller::F1.start_bit(), 1 << 6);
+        assert_eq!(Stm32Controller::Lx.start_bit(), 1 << 6);
+        assert_eq!(Stm32Controller::F2.start_bit(), 1 << 16);
+        assert_eq!(Stm32Controller::L4.start_bit(), 1 << 16);
+        // H7 encodes the whole control word per part; a fixed bit here would be
+        // an invention.
+        assert_eq!(Stm32Controller::H7.start_bit(), 0);
+        assert!(Stm32Controller::H7.encodes_control_per_part());
+    }
+
+    #[test]
+    fn the_page_is_named_by_address_only_on_the_older_controllers() {
+        assert!(!Stm32Controller::F1.page_in_control());
+        assert!(!Stm32Controller::Lx.page_in_control());
+        assert!(Stm32Controller::F2.page_in_control());
+        assert!(Stm32Controller::L4.page_in_control());
+        assert!(Stm32Controller::H7.page_in_control());
+    }
+
+    #[test]
+    fn a_family_with_a_missing_field_is_refused_by_name() {
+        let error = family_params(
+            Some(Stm32Controller::L4),
+            Some(0x4002_2000),
+            Some(2048),
+            Some(2048),
+            None,
+            Some(8),
+        )
+        .expect_err("size_reg is missing");
+        assert!(error.detail.contains("size_reg"), "{error}");
+        let error = family_params(
+            None,
+            Some(0x4002_2000),
+            Some(2048),
+            Some(2048),
+            Some(0x1FFF_75E0),
+            Some(2),
+        )
+        .expect_err("controller is missing");
+        assert!(error.detail.contains("controller"), "{error}");
     }
 }
