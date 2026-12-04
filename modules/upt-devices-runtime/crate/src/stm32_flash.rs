@@ -2531,6 +2531,53 @@ pub(crate) mod tests {
         .expect("the entry is complete")
     }
 
+    /// Where the parts of the widest stepped map report their capacity, in KiB,
+    /// and where their option word is read.
+    ///
+    /// The addresses `swd.toml` carries for `stm32_451`, which are the ones the
+    /// reference driver reads for this block (`stm32f2x.c:134`, `:984`).
+    const F451_SIZE_REG: u32 = 0x1FF0_F442;
+    const F451_OPTR: u32 = 0x4002_3C14;
+
+    /// The family entry the table writes for `stm32_451`.
+    ///
+    /// The map numbers are the ones `swd.toml` carries for that family: a 32 KiB
+    /// smallest sector, so the rule makes the largest 256 KiB, 2048 KiB as the
+    /// largest part, the single-bank arrangement named by a set bit 29 of the
+    /// option word, and the second bank named by control bit 7. The SR masks are
+    /// the ones this module's wait path understands rather than the family's own,
+    /// for the same reason `stepped_family` uses them: the test asks about the
+    /// sector map, and this block reports its completion at bit 5.
+    fn f451_family() -> FlashFamily {
+        FlashFamily::from_numbers(
+            Some(1),
+            Some(0x4002_3C00),
+            Some(2),
+            Some(0x0000_0000),
+            Some(0x0000_0002),
+            Some(0x0000_0002),
+        )
+        .expect("the F2 block")
+        .with_banks(FamilyBanks {
+            page_single: 32_768,
+            page_dual: 16_384,
+            banks: 2,
+            regs_base_dual_offset: 0,
+            size_reg: F451_SIZE_REG,
+            max_capacity_kb: 2048,
+            option: Some(BankOption {
+                register: F451_OPTR,
+                dual_bit: 29,
+                small_bit: 0,
+                dual_bit_clear: true,
+                dual_above_kb: 0,
+            }),
+            bank_select: 0x0000_0080,
+            sector_uniform: false,
+        })
+        .expect("the entry is complete")
+    }
+
     /// Key the part's reported capacity into the fake's memory, in KiB.
     fn report_capacity(port: &FakePort, kb: u16) {
         port.set_word(SIZE_REG & !3, u32::from(kb));
@@ -2939,6 +2986,78 @@ pub(crate) mod tests {
         // The same index is a different sector on the two parts, which is why the
         // map has to be built from the capacity the part reports.
         assert_ne!(smaller[12].address, largest[12].address);
+    }
+
+    #[test]
+    fn a_single_bank_451_part_lays_out_twelve_sectors_by_the_rule() {
+        // The family whose largest sector is 256 KiB, reporting its largest
+        // capacity in one bank: four sectors of an eighth of 256 KiB, one of its
+        // half, then seven of it, which is 4 × 32 + 128 + 7 × 256 = 2048 KiB and
+        // twelve sectors (stm32f2x.c:899-906).
+        let family = f451_family();
+        let geometry = family
+            .erase_geometry()
+            .expect("the family describes its map")
+            .expect("the family names an option bit");
+        assert_eq!(geometry.sector_map, SectorMap::Stepped);
+
+        let sectors = geometry.sectors(2048, false).expect("the map");
+        assert_eq!(sectors.len(), 12, "{sectors:?}");
+
+        let sizes: Vec<u32> = sectors.iter().map(|sector| sector.size).collect();
+        assert_eq!(
+            sizes,
+            vec![
+                32 * 1024,
+                32 * 1024,
+                32 * 1024,
+                32 * 1024,
+                128 * 1024,
+                256 * 1024,
+                256 * 1024,
+                256 * 1024,
+                256 * 1024,
+                256 * 1024,
+                256 * 1024,
+                256 * 1024,
+            ],
+            "{sizes:?}"
+        );
+
+        let addresses: Vec<u32> = sectors.iter().map(|sector| sector.address).collect();
+        assert_eq!(
+            addresses,
+            vec![
+                0x0800_0000,
+                0x0800_8000,
+                0x0801_0000,
+                0x0801_8000,
+                0x0802_0000,
+                0x0804_0000,
+                0x0808_0000,
+                0x080C_0000,
+                0x0810_0000,
+                0x0814_0000,
+                0x0818_0000,
+                0x081C_0000,
+            ],
+            "{addresses:X?}"
+        );
+
+        // One bank of one part: the numbers run from the bank's first sector
+        // with no restart, nothing carries the bit that names the other bank,
+        // and the last sector ends exactly where 2048 KiB ends
+        // (stm32f2x.c:630-638).
+        let numbers: Vec<u32> = sectors.iter().map(|sector| sector.number).collect();
+        assert_eq!(numbers, (0..12u32).collect::<Vec<_>>(), "{numbers:?}");
+        assert!(
+            sectors.iter().all(|sector| !sector.second_bank),
+            "{sectors:?}"
+        );
+        assert_eq!(
+            sectors.last().map(|sector| sector.address + sector.size),
+            Some(0x0820_0000)
+        );
     }
 
     #[test]
