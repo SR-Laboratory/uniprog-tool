@@ -22,8 +22,20 @@ const HEADER_SIZE = 20
 // below is the minimum a flash operation needs; a missing field is reported by
 // name, and with --require-families it stops the build.
 const REQUIRED_FAMILY_FIELDS = [
-  'controller', 'regs_base', 'page', 'size_reg', 'program', 'erase', 'banks',
+  'controller', 'regs_base', 'page_source', 'size_reg', 'program', 'erase',
+  'banks', 'sector_map',
 ]
+
+// The erase unit is not always a family property: on F0/F1/F3 the page size is
+// carried by each part, so a family that says so is complete without one.
+const familyMissing = (entry) => {
+  const missing = REQUIRED_FAMILY_FIELDS.filter((field) => entry[field] === undefined)
+  if (entry.page_source === 'family' && entry.page === undefined) missing.push('page')
+  if (entry.page_source !== undefined && !['family', 'model'].includes(entry.page_source)) {
+    missing.push('page_source(=family|model)')
+  }
+  return missing
+}
 const requireFamilies = process.argv.includes('--require-families')
 
 const PROTOCOL_IDS = {
@@ -130,7 +142,7 @@ function collectEntries() {
     if (families && typeof families === 'object') {
       for (const name of Object.keys(families).sort()) {
         const entry = families[name] ?? {}
-        const missing = REQUIRED_FAMILY_FIELDS.filter((field) => entry[field] === undefined)
+        const missing = familyMissing(entry)
         if (missing.length > 0) {
           familyIssues.push(`${relative} [families.${name}] missing ${missing.join(', ')}`)
         }
