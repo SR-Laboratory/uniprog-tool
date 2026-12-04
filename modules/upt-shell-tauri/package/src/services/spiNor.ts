@@ -677,15 +677,17 @@ export function useSpiNor() {
   // which the backend decides.
 
   /// Where the flash of a debug target starts in its address space.
+  ///
+  /// Matched by prefix rather than equality: the backend reports the series it
+  /// found in the library (`STM32F1xx`), not the bare vendor family, because the
+  /// route needs that precision to know which controller to use.
   function swdFlashBase(target: SwdTarget): number {
-    switch (target.family) {
-      case 'RP2':
-        return 0x1000_0000
-      case 'STM32':
-        return 0x0800_0000
-      default:
-        return 0
-    }
+    const family = target.family
+    if (family.startsWith('RP2')) return 0x1000_0000
+    if (family.startsWith('STM32')) return 0x0800_0000
+    // Unknown: refuse to guess. Reading from 0 returns whatever the part happens
+    // to alias there, which is not its flash.
+    return 0
   }
 
   /// The target to use when the debug protocol is the selected one.
