@@ -110,7 +110,7 @@ const ROUTINE_WITHOUT_VECTORS: u32 = SRAM_BASE + 0x100;
 /// `operation` is `&'static str` because it is stored in the error verbatim, and
 /// both call sites pass a literal.
 fn ensure_whole_halfwords(operation: &'static str, data: &[u8]) -> Result<(), SwdError> {
-    if !data.chunks_exact(2).remainder().is_empty() {
+    if !data.len().is_multiple_of(2) {
         return Err(SwdError::new(
             operation,
             format!("{} bytes is not a whole number of halfwords", data.len()),
