@@ -5,6 +5,110 @@ use std::mem::size_of;
 
 const MAGIC: u32 = 0x50494843;
 const MAX_ID_LEN: usize = 16;
+/// Marks the family table that follows the chip data.
+const FAMILY_MAGIC: u32 = 0x4c4d_4146;
+/// Fixed size of one family record.
+const FAMILY_ENTRY_SIZE: usize = 40;
+/// Magic, byte length and count.
+const FOOTER_SIZE: usize = 12;
+
+/// One family's flash controller parameters, as the library carries them.
+///
+/// The values travel with the library so the driver does not have to know which
+/// family a part belongs to: `controller` selects the mechanism and the numbers
+/// fill it in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FamilyRecord {
+    pub device_id: String,
+    pub controller: u8,
+    pub flags: u8,
+    pub page: u32,
+    pub page_dual: u32,
+    pub regs_base: u32,
+    pub size_reg: u32,
+    pub block: u16,
+}
+
+impl FamilyRecord {
+    /// Whether one programming step is a quad word rather than a halfword.
+    pub fn quad_word(&self) -> bool {
+        self.flags & 0b0001 != 0
+    }
+
+    /// Whether the part can present two banks.
+    pub fn two_banks(&self) -> bool {
+        self.flags & 0b0010 != 0
+    }
+
+    /// Whether the bank count is answered by the part at run time.
+    pub fn banks_at_run_time(&self) -> bool {
+        self.flags & 0b0100 != 0
+    }
+
+    /// Whether the erase unit comes from the part's own entry.
+    pub fn page_per_model(&self) -> bool {
+        self.flags & 0b1000 != 0
+    }
+}
+
+/// Find the family that matches a device id, comparing with leading zeros
+/// trimmed on both sides.
+///
+/// A caller that gets `None` has no description to work from and must refuse the
+/// part rather than fall back to a plausible default.
+pub fn find_family<'a>(families: &'a [FamilyRecord], device_id: &str) -> Option<&'a FamilyRecord> {
+    let wanted = device_id.trim_start_matches("0x").trim_start_matches('0');
+    families.iter().find(|family| {
+        let id = family.device_id.trim_start_matches('0');
+        !family.device_id.is_empty() && id.eq_ignore_ascii_case(if wanted.is_empty() { "0" } else { wanted })
+    })
+}
+
+/// Read the family table that follows the chip data.
+///
+/// A library without one is not an error: that is what every older build
+/// produces, and a caller then has no family to route with.
+fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
+    if file.len() < FOOTER_SIZE {
+        return Vec::new();
+    }
+    let footer = &file[file.len() - FOOTER_SIZE..];
+    let magic = u32::from_le_bytes([footer[0], footer[1], footer[2], footer[3]]);
+    if magic != FAMILY_MAGIC {
+        return Vec::new();
+    }
+    let bytes = u32::from_le_bytes([footer[4], footer[5], footer[6], footer[7]]) as usize;
+    let count = u32::from_le_bytes([footer[8], footer[9], footer[10], footer[11]]) as usize;
+    if count == 0 || bytes != count * FAMILY_ENTRY_SIZE || file.len() < FOOTER_SIZE + bytes {
+        return Vec::new();
+    }
+    let start = file.len() - FOOTER_SIZE - bytes;
+    let mut out = Vec::with_capacity(count);
+    for index in 0..count {
+        let at = start + index * FAMILY_ENTRY_SIZE;
+        let raw_id = &file[at..at + MAX_ID_LEN];
+        let end = raw_id.iter().position(|&b| b == 0).unwrap_or(MAX_ID_LEN);
+        let word = |offset: usize| {
+            u32::from_le_bytes([
+                file[at + offset],
+                file[at + offset + 1],
+                file[at + offset + 2],
+                file[at + offset + 3],
+            ])
+        };
+        out.push(FamilyRecord {
+            device_id: String::from_utf8_lossy(&raw_id[..end]).into_owned(),
+            controller: file[at + 16],
+            flags: file[at + 17],
+            page: word(20),
+            page_dual: word(24),
+            regs_base: word(28),
+            size_reg: word(32),
+            block: u16::from_le_bytes([file[at + 36], file[at + 37]]),
+        });
+    }
+    out
+}
 
 fn obf_rol(value: u8, r: usize) -> u8 {
     let r = r % 8;
@@ -60,6 +164,8 @@ pub struct Chiplib {
     entries: Vec<IndexEntry>,
     data: Vec<u8>,
     version: u32,
+    /// Family parameters that followed the chip data, if the build wrote any.
+    families: Vec<FamilyRecord>,
 }
 
 #[derive(Serialize, Clone, Copy)]
@@ -372,6 +478,14 @@ impl Chiplib {
     /// This is what a debug-port identification needs: a device id names a
     /// density class rather than a single part, and the caller has to offer the
     /// choice.
+    /// The family parameters for a device id, when the library carries them.
+    ///
+    /// A caller that gets `None` has no description to work from and must refuse
+    /// the part rather than fall back to a plausible default.
+    pub fn family_for(&self, device_id: &str) -> Option<&FamilyRecord> {
+        find_family(&self.families, device_id)
+    }
+
     pub fn find_all_by_id(&self, id_str: &str) -> Vec<ChipInfo> {
         let mut key = [0u8; MAX_ID_LEN];
         let src = id_str.as_bytes();
@@ -623,6 +737,7 @@ impl Chiplib {
         Ok(Chiplib {
             entries,
             data,
+            families: parse_families(&file),
             version: header.version,
         })
     }
@@ -784,6 +899,7 @@ impl Chiplib {
         Ok(Chiplib {
             entries,
             data: data_blob,
+            families: Vec::new(),
             version: 20250628,
         })
     }
@@ -1335,6 +1451,7 @@ mod tests {
             entries,
             data,
             version: 20260816,
+            families: Vec::new(),
         }
     }
 
@@ -1390,6 +1507,7 @@ mod tests {
             entries,
             data,
             version: 20260816,
+            families: Vec::new(),
         };
 
         let counts = lib.protocol_counts();
@@ -1566,5 +1684,81 @@ mod tests {
         let stats = result.expect("a damaged entry must not fail the whole import");
         assert_eq!(stats.entries_updated, 0);
         assert_eq!(stats.matched_by_id, 0);
+    }
+}
+
+#[cfg(test)]
+mod family_table_tests {
+    use super::*;
+
+    /// Build the tail the compiler writes: records, then magic, length, count.
+    fn tail(records: &[FamilyRecord]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for record in records {
+            let mut raw = [0u8; FAMILY_ENTRY_SIZE];
+            let id = record.device_id.as_bytes();
+            raw[..id.len()].copy_from_slice(id);
+            raw[16] = record.controller;
+            raw[17] = record.flags;
+            raw[20..24].copy_from_slice(&record.page.to_le_bytes());
+            raw[24..28].copy_from_slice(&record.page_dual.to_le_bytes());
+            raw[28..32].copy_from_slice(&record.regs_base.to_le_bytes());
+            raw[32..36].copy_from_slice(&record.size_reg.to_le_bytes());
+            raw[36..38].copy_from_slice(&record.block.to_le_bytes());
+            out.extend_from_slice(&raw);
+        }
+        out.extend_from_slice(&FAMILY_MAGIC.to_le_bytes());
+        out.extend_from_slice(&((records.len() * FAMILY_ENTRY_SIZE) as u32).to_le_bytes());
+        out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        out
+    }
+
+    fn sample() -> FamilyRecord {
+        FamilyRecord {
+            device_id: "450".into(),
+            controller: 4,
+            flags: 0b0011,
+            page: 131_072,
+            page_dual: 65_536,
+            regs_base: 0x5200_2000,
+            size_reg: 0x1FF1_E880,
+            block: 32,
+        }
+    }
+
+    #[test]
+    fn a_family_record_survives_the_round_trip() {
+        let parsed = parse_families(&tail(&[sample()]));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0], sample());
+        assert!(parsed[0].quad_word());
+        assert!(parsed[0].two_banks());
+        assert!(!parsed[0].banks_at_run_time());
+    }
+
+    #[test]
+    fn a_library_without_a_family_table_yields_none_rather_than_an_error() {
+        // Every older build looks like this, and the caller must be able to tell
+        // "no description" from "corrupt description".
+        assert!(parse_families(&[0u8; 32]).is_empty());
+        assert!(parse_families(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_footer_that_disagrees_with_its_count_is_ignored() {
+        let mut bytes = tail(&[sample()]);
+        let len = bytes.len();
+        // Claim two records while only one is present.
+        bytes[len - 4..].copy_from_slice(&2u32.to_le_bytes());
+        assert!(parse_families(&bytes).is_empty());
+    }
+
+    #[test]
+    fn the_lookup_trims_leading_zeros_on_both_sides() {
+        let families = vec![sample()];
+        assert!(find_family(&families, "0x450").is_some());
+        assert!(find_family(&families, "450").is_some());
+        assert!(find_family(&families, "0451").is_none());
+        assert!(find_family(&families, "480").is_none());
     }
 }
