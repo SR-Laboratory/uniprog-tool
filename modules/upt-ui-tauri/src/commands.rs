@@ -15,6 +15,7 @@ use upt_chipdb as chiplib;
 use upt_devices::ch34x::{Ch34xDevice, Ch34xSettings, ChipKind};
 use upt_devices::serial_flash::SerialFlash;
 use upt_devices::serprog;
+use upt_devices::stm32_flash::Stm32Controller;
 use upt_hal::hal_router::{HalRouter, SidecarSelection};
 use upt_hal::sidecar_nor::SidecarNor;
 use upt_hal::SwdPortShape;
@@ -1596,8 +1597,46 @@ enum FlashRoute {
     /// here, which is why the variant does not exist yet.
     ///
     /// Families that land here: the RP2 parts, whose flash sits behind the XIP
-    /// window, and the ones whose controller layout has not been described yet.
+    /// window; internal families whose description is missing a field; and ones
+    /// that name no controller, or a controller this layer cannot drive yet.
     ExternalParked,
+}
+
+/// Whether the code has a complete erase and program path for a controller.
+///
+/// The answer is a property of the driver, not a list of device ids: a family
+/// comes through as soon as the controller it names has a register row, an erase
+/// and program path, and the numbers those act on travel with the family. The
+/// match below names every variant of [`Stm32Controller`], so **a new controller
+/// has to be registered here**: adding one to the enum makes the match
+/// non-exhaustive and the build stops until its path has been written and its
+/// answer recorded in this list.
+///
+/// A code that names no variant is refused, which covers `0xff`: the library
+/// writes it for a family that names no controller at all.
+fn controller_has_flash_path(controller: u8) -> bool {
+    match Stm32Controller::from_code(controller) {
+        // The blocks whose register offsets, masks, erase sequencing and
+        // programming step are all in the driver: F1 names its page through the
+        // address register, F2 and L4 through a number in the control word, and
+        // Lx erases by writing the page's first word. What differs between them
+        // — the start bit, the position of the number, the completion flag, the
+        // lock bits and the second key register — is read from the controller
+        // rather than shared, and the capacity, bank arrangement and masks
+        // travel with the family.
+        Some(
+            Stm32Controller::F1 | Stm32Controller::F2 | Stm32Controller::Lx | Stm32Controller::L4,
+        ) => true,
+        // The H7 block exposes neither a fixed start bit nor a fixed programming
+        // select: each part's whole control word is assembled from positions its
+        // family carries. The erase and program sequences for it are in the
+        // driver, but the description this layer hands to the sidecar has no
+        // field for those positions, so an H7 family would be erased through a
+        // word with nothing to start it. Its path is therefore not this layer's
+        // yet, and it stays refused rather than half driven.
+        Some(Stm32Controller::H7) => false,
+        None => false,
+    }
 }
 
 fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> FlashRoute {
@@ -1606,12 +1645,12 @@ fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> Fla
     // to the one block that has, which is how a write lands in the wrong
     // registers.
     if let Some(record) = description {
-        // A complete description is not enough on its own: the erase and
-        // program sequence this driver runs is the one written for the F1
-        // controller. The register block now follows the description, but the
-        // mechanism of the other controllers has not been exercised, so only
-        // that controller is let through.
-        let implemented = record.controller == 0;
+        // Two questions, both about the description that arrived: does it carry
+        // every number an operation needs, and does its controller have a path
+        // in this build. A family that answers yes to both is routed whichever
+        // series it was filed under; `verified_on_hardware` is not part of the
+        // question, because it reports a check rather than granting a route.
+        let implemented = controller_has_flash_path(record.controller);
         return if record.is_complete() && implemented {
             FlashRoute::Internal
         } else {
@@ -1625,8 +1664,8 @@ fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> Fla
         return FlashRoute::Internal;
     }
     // PARKED-UNTIL: a transport for the external route has been debugged on a
-    // part, and the controller layouts of the other internal-flash families have
-    // been described. Both of those are separate pieces of work.
+    // part. That is a separate piece of work from the internal route, which is
+    // decided by the description above.
     FlashRoute::ExternalParked
 }
 
@@ -1748,10 +1787,10 @@ fn route_for(
 /// Why a family's flash cannot be programmed yet.
 fn parked_external_flash(family: &str) -> String {
     format!(
-        "暂未启用：{family} 的 Flash 路径还在调试中。\
-         外部 Flash（RP2 的 XIP 窗口之外那片）的传输层尚未在部件上验证，\
-         其余内部 Flash 家族的控制寄存器布局也还没有描述。\
-         目前只有 STM32 的内部 Flash 可以擦写。"
+        "暂未启用：{family} 的 Flash 路径还不可用。\
+         外部 Flash（RP2 的 XIP 窗口之外那片）的传输层尚未在部件上验证；\
+         内部 Flash 只放行描述完整、且控制器已有擦写路径的家族，\
+         缺字段的描述、未指定控制器的族、以及还没有路径的控制器都会被拒绝。"
     )
 }
 
@@ -1811,29 +1850,16 @@ mod read_length_tests {
 #[cfg(test)]
 mod flash_route_tests {
     use super::{flash_route, FlashRoute};
+    use upt_chipdb::{self as chiplib, FamilyRecord};
 
-    #[test]
-    fn only_the_internal_controller_route_is_open() {
-        // The one family whose controller layout has been checked against a
-        // reference and exercised on a part.
-        // The generic hint means the family was never established, so the
-        // registers that would be written are not known either.
-        assert_eq!(flash_route("STM32", None), FlashRoute::ExternalParked);
-        assert_eq!(flash_route("STM32F4xx", None), FlashRoute::ExternalParked);
-        assert_eq!(flash_route("STM32F1", None), FlashRoute::Internal);
-
-        // Everything else refuses. The RP2 parts are parked because their flash
-        // sits behind a bridge nothing has been proved against; the rest because
-        // nobody has described where their controller keeps its registers.
-        assert_eq!(flash_route("RP2", None), FlashRoute::ExternalParked);
-        assert_eq!(flash_route("MSPM0", None), FlashRoute::ExternalParked);
-        assert_eq!(flash_route("", None), FlashRoute::ExternalParked);
-
-        // A description decides on its own, whether or not it is complete: a
-        // family whose block has been described is routed even when its series is
-        // not the one that used to be allowed, and an incomplete one is refused
-        // even when it is.
-        let complete = upt_chipdb::FamilyRecord {
+    /// A description with every field routing asks about present.
+    ///
+    /// The numbers are the F1 block's; what routing reads is that each one is
+    /// there and which controller the description names. It is deliberately not
+    /// marked as checked on a part: that claim is a report, and routing must not
+    /// read it as a permission.
+    fn described() -> FamilyRecord {
+        FamilyRecord {
             device_id: "419".into(),
             controller: 0,
             flags: 0,
@@ -1867,25 +1893,102 @@ mod flash_route_tests {
             regs_status: 0,
             regs_control: 0,
             regs_clear: 0,
-        };
-        // The series no longer decides: a complete description of the controller
-        // the driver implements is routed even from a series that was never
-        // allowed, and the same description with an unimplemented controller is
-        // refused because the registers would not follow it.
+        }
+    }
+
+    #[test]
+    fn a_family_without_a_description_routes_by_its_series_only() {
+        // The generic hint means the family was never established, so the
+        // registers that would be written are not known either.
+        assert_eq!(flash_route("STM32", None), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("STM32F4xx", None), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("STM32F1", None), FlashRoute::Internal);
+
+        // Everything else refuses. The RP2 parts are parked because their flash
+        // sits behind a bridge nothing has been proved against; the rest because
+        // no description names where their controller keeps its registers.
+        assert_eq!(flash_route("RP2", None), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("MSPM0", None), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("", None), FlashRoute::ExternalParked);
+    }
+
+    #[test]
+    fn a_complete_description_routes_by_its_controller() {
+        // The series no longer decides: a complete description is routed even
+        // from a series that was never allowed.
         assert_eq!(
-            flash_route("STM32F4xx", Some(&complete)),
+            flash_route("STM32F4xx", Some(&described())),
             FlashRoute::Internal
         );
-        let mut elsewhere = complete.clone();
-        elsewhere.controller = 1;
-        assert_eq!(
-            flash_route("STM32F1", Some(&elsewhere)),
-            FlashRoute::ExternalParked
-        );
-        let mut incomplete = complete.clone();
+        // The F2 block's register row, erase path and program path are in the
+        // driver, and the description carries every number they act on, so its
+        // controller is let through. This expectation used to be
+        // `ExternalParked`: the gate was written when only the F1 sequence
+        // existed, and the sequence the description selects is now the F2 one.
+        let mut f2 = described();
+        f2.controller = 1;
+        assert_eq!(flash_route("STM32F1", Some(&f2)), FlashRoute::Internal);
+        // The Lx block erases by writing the page's first word and unlocks its
+        // program memory with a second key register; the L4 block takes the page
+        // number in its control word. Both are described by their own rows.
+        let mut lx = described();
+        lx.controller = 2;
+        assert_eq!(flash_route("STM32L0xx", Some(&lx)), FlashRoute::Internal);
+        let mut l4 = described();
+        l4.controller = 3;
+        assert_eq!(flash_route("STM32L4xx", Some(&l4)), FlashRoute::Internal);
+        // A family that recorded a check on a part routes exactly as one that
+        // did not: the claim is reported to the caller, and letting it decide
+        // would make the flag a gate.
+        let mut checked = described();
+        checked.flags |= chiplib::FLAG_VERIFIED_ON_HARDWARE;
+        assert_eq!(flash_route("STM32F1", Some(&checked)), FlashRoute::Internal);
+    }
+
+    #[test]
+    fn a_description_missing_a_field_is_refused() {
+        // The numbers the operation acts on are what completeness is about, and
+        // a zero where a value belongs is a hole rather than a description.
+        let mut incomplete = described();
         incomplete.regs_base = 0;
         assert_eq!(
             flash_route("STM32F1", Some(&incomplete)),
+            FlashRoute::ExternalParked
+        );
+    }
+
+    #[test]
+    fn a_family_that_names_no_controller_is_refused() {
+        // 0xff is what the library writes for a family that names no controller:
+        // there is no layout to build, so a complete description is not enough.
+        let mut unnamed = described();
+        unnamed.controller = 0xff;
+        assert_eq!(
+            flash_route("STM32F1", Some(&unnamed)),
+            FlashRoute::ExternalParked
+        );
+        // A code outside the set of controllers the build knows is refused for
+        // the same reason, rather than mapped to a neighbour.
+        let mut unknown = described();
+        unknown.controller = 5;
+        assert_eq!(
+            flash_route("STM32F1", Some(&unknown)),
+            FlashRoute::ExternalParked
+        );
+    }
+
+    #[test]
+    fn a_controller_without_a_way_to_build_its_control_word_stays_parked() {
+        // The H7 block assembles its whole control word per part: it has no
+        // fixed start bit and no fixed programming select, and the description
+        // this layer hands to the sidecar carries no positions to build one
+        // from. The driver has a path for it, so the day the description carries
+        // those numbers this expectation moves to `Internal` with the arm that
+        // answers for the controller.
+        let mut h7 = described();
+        h7.controller = 4;
+        assert_eq!(
+            flash_route("STM32H7", Some(&h7)),
             FlashRoute::ExternalParked
         );
     }
