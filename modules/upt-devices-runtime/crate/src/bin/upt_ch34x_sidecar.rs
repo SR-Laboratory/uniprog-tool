@@ -618,6 +618,15 @@ fn decode_page_size(op: &Value) -> Result<usize, String> {
 ///   "optr_dual_bit": 0,
 ///   "optr_dual_bit_small": 0,
 ///   "cr_bker": 0,
+///   "cr_start_bit": 7,
+///   "cr_page_shift": 8,
+///   "cr_completion_bit": 0,
+///   "cr_psize": 48,
+///   "cr_program": 50,
+///   "regs_key": 4,
+///   "regs_status": 16,
+///   "regs_control": 12,
+///   "regs_clear": 20,
 ///   "device_id": 1040,
 ///   "verified_on_hardware": false
 /// }
@@ -637,7 +646,12 @@ fn decode_page_size(op: &Value) -> Result<usize, String> {
 /// map rather than one page size. `banks` is how many banks the part presents,
 /// and `regs_base_dual_offset` is how far the second bank's register block sits
 /// above the first one's; both are one and zero for a part whose bank count is a
-/// fixed property it does not have to name. `device_id` and `verified_on_hardware` are not
+/// fixed property it does not have to name. The nine fields from `cr_start_bit`
+/// to `regs_clear` are the positions a control word is built from, and they are
+/// required for a family whose controller assembles its whole word per part
+/// ([`decode_control`]); for a family whose controller answers with fixed bits
+/// they are not read, which is what keeps a description that predates them on
+/// exactly the path it takes today. `device_id` and `verified_on_hardware` are not
 /// read here: they name the family in the log and report whether it was checked
 /// on a part, which is [`family_claim`].
 fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFamily>, String> {
@@ -711,7 +725,93 @@ fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFam
                 .unwrap_or(true),
         })
         .map_err(|error| error.to_string())?;
+    // A family whose controller assembles its whole control word per part names
+    // no fixed start bit and no fixed programming select: without the positions
+    // that word is built from, the erase and program paths would write a word
+    // with nothing to start them, the part would do neither, and the operation
+    // would still report success. Those positions are therefore required for
+    // such a family, and a description that arrives without them is refused by
+    // name. A family whose controller answers with fixed bits is untouched here,
+    // which is what keeps a request written before these keys existed on exactly
+    // the path it takes today.
+    let family = if family.controller.encodes_control_per_part() {
+        family.with_control(decode_control(value)?)
+    } else {
+        family
+    };
     Ok(Some(family))
+}
+
+/// The positions a family that assembles its own control word is built from.
+///
+/// Every one of the nine is required, because the controller answers for none of
+/// them: the start bit, the position of the sector number, the parallelism bits,
+/// the word that selects programming and the four register offsets are the whole
+/// description of how the operation reaches the part. A number that is absent,
+/// unreadable or zero where zero names no position is reported with its own name
+/// rather than replaced from another family — a word assembled from a
+/// neighbour's positions writes the wrong sector, and one assembled from no
+/// positions writes nothing while the part answers as though it had worked.
+fn decode_control(value: &Value) -> Result<upt_devices::stm32_flash::FamilyControl, String> {
+    let number = |name: &str| -> Result<u32, String> {
+        value
+            .get(name)
+            .and_then(Value::as_u64)
+            .and_then(|number| u32::try_from(number).ok())
+            .ok_or_else(|| format!("family describes its own control word but {name} is missing"))
+    };
+    // A position that does not fit a byte is not a bit of a 32 bit register, and
+    // position zero is not one of these blocks' bits: the start bit sits at 5 or
+    // 7 and the sector number never starts at the bottom of the word.
+    let position = |name: &str| -> Result<u8, String> {
+        let number = number(name)?;
+        match u8::try_from(number) {
+            Ok(0) => Err(format!(
+                "family describes its own control word but {name} is zero"
+            )),
+            Ok(position) => Ok(position),
+            Err(_) => Err(format!("{name} is not a bit position: {number}")),
+        }
+    };
+    // An offset names one of the four registers relative to the family's base, so
+    // zero names the base itself rather than a register this block has.
+    let offset = |name: &str| -> Result<u8, String> {
+        let number = number(name)?;
+        match u8::try_from(number) {
+            Ok(0) => Err(format!(
+                "family describes its own control word but {name} is zero"
+            )),
+            Ok(offset) => Ok(offset),
+            Err(_) => Err(format!("{name} is not a register offset: {number}")),
+        }
+    };
+    // The completion flag is the one position a word may describe with zero: a
+    // family whose part ends by clearing its busy flag names no flag, and that
+    // is a description rather than a gap.
+    let completion_bit = {
+        let number = number("cr_completion_bit")?;
+        u8::try_from(number)
+            .map_err(|_| format!("cr_completion_bit is not a bit position: {number}"))?
+    };
+    // A zero programming word selects no operation at all, which is the same
+    // silence this path exists to refuse.
+    let program = match number("cr_program")? {
+        0 => {
+            return Err("family describes its own control word but cr_program is zero".to_string())
+        }
+        program => program,
+    };
+    Ok(upt_devices::stm32_flash::FamilyControl {
+        start_bit: position("cr_start_bit")?,
+        page_shift: position("cr_page_shift")?,
+        psize: number("cr_psize")?,
+        completion_bit,
+        program,
+        key: offset("regs_key")?,
+        status: offset("regs_status")?,
+        control: offset("regs_control")?,
+        clear: offset("regs_clear")?,
+    })
 }
 
 /// What the family object says about the family's own verification, as the
@@ -1347,6 +1447,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use upt_devices::stm32_flash::FamilyControl;
 
     #[test]
     fn frame_encode_decode_roundtrip() {
@@ -1504,6 +1605,253 @@ mod tests {
         assert_eq!(registers.control, 0x4002_2010);
         assert_eq!(registers.error_mask, 0x14);
         assert_eq!(registers.page_erase, 4);
+    }
+
+    /// A transport that keeps the request the client wrote and answers with one
+    /// canned reply, so a test can read the object that would have gone over the
+    /// wire.
+    struct RecordingTransport {
+        sent: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        reply: Value,
+    }
+
+    impl upt_hal::SidecarTransport for RecordingTransport {
+        fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+            let request: Value = serde_json::from_slice(bytes)
+                .map_err(|error| format!("invalid request payload: {error}"))?;
+            self.sent
+                .lock()
+                .map_err(|_| "recording lock poisoned".to_string())?
+                .push(request);
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Vec<u8>, String> {
+            serde_json::to_vec(&self.reply)
+                .map_err(|error| format!("failed to encode the canned reply: {error}"))
+        }
+    }
+
+    /// The operation an internal erase sends for one description, read back out
+    /// of the request the client wrote.
+    fn erase_op_for(family: &upt_hal::FlashFamily) -> Value {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let transport = RecordingTransport {
+            sent: std::sync::Arc::clone(&sent),
+            reply: json!({ "id": 1, "result": { "erased": 8192 } }),
+        };
+        let mut client = upt_hal::SidecarClient::new(Box::new(transport));
+        client
+            .swd_erase_internal("sess-h7", 0x0800_0000, 8192, 8192, Some(family))
+            .expect("the erase should be accepted");
+        let requests = sent.lock().expect("the recording lock");
+        requests[0]["params"]["op"].clone()
+    }
+
+    /// An H7 family described the way the library files one: the block's own
+    /// register base, one bank, and the positions the family carries for the
+    /// word its controller assembles.
+    fn h7_family(device_id: u32, control: FamilyControl) -> upt_hal::FlashFamily {
+        upt_hal::FlashFamily {
+            controller: 4,
+            regs_base: 0x5200_2000,
+            banks: 1,
+            regs_base_dual_offset: 0,
+            block: 16,
+            sr_bsy_mask: 0x0000_0004,
+            sr_error_mask: 0x07EE_0000,
+            cr_page_erase: 0x0000_0004,
+            page: 8192,
+            page_dual: 8192,
+            size_reg: 0x08FF_F80C,
+            max_flash_kb: 64,
+            optr_reg: 0,
+            optr_dual_bit: 0,
+            optr_dual_bit_small: 0,
+            optr_dual_bit_clear: false,
+            dual_above_kb: 0,
+            cr_bker: 0,
+            cr_start_bit: control.start_bit,
+            cr_page_shift: control.page_shift,
+            cr_completion_bit: control.completion_bit,
+            cr_psize: control.psize,
+            cr_program: control.program,
+            regs_key: control.key,
+            regs_status: control.status,
+            regs_control: control.control,
+            regs_clear: control.clear,
+            sector_uniform: true,
+            device_id,
+            verified_on_hardware: false,
+        }
+    }
+
+    #[test]
+    fn an_h7_family_reaches_the_sidecar_with_the_control_word_it_was_sent() {
+        // The seam this covers is the one that was missing: the client wrote
+        // every number except the positions the control word is built from, so a
+        // part arrived with a zero start bit, the erase wrote a word with nothing
+        // to start it, and the part did neither erase nor program while the
+        // operation reported success. The description is written by the client
+        // that sends it, read by the decoder that receives it, and the register
+        // block the sidecar would act on is what is asserted.
+        let family = h7_family(
+            0x483,
+            FamilyControl {
+                start_bit: 7,
+                page_shift: 8,
+                psize: 0x30,
+                completion_bit: 0,
+                program: 0x32,
+                key: 0x04,
+                status: 0x10,
+                control: 0x0C,
+                clear: 0x14,
+            },
+        );
+        let op = erase_op_for(&family);
+        let family = decode_family(&op)
+            .expect("the description decodes")
+            .expect("the field is present");
+        let registers = family.registers();
+        // The start bit is what the erase sets to begin: bit 7 for this encoder.
+        assert_eq!(registers.start_bit, 1 << 7);
+        // The sector number starts at bit 8, and the programming word keeps the
+        // parallelism field.
+        assert_eq!(registers.page_shift, 8);
+        assert_eq!(registers.psize, 0x30);
+        assert_eq!(registers.program_select, 0x32);
+        // The four registers sit at the offsets the family named above its own
+        // base, which is the block's layout rather than the controller's row.
+        assert_eq!(registers.key, 0x5200_2004);
+        assert_eq!(registers.status, 0x5200_2010);
+        assert_eq!(registers.control, 0x5200_200C);
+        assert_eq!(registers.clear, 0x5200_2014);
+        // This encoder's parts end by clearing the busy flag and name no flag.
+        assert_eq!(registers.completion_bit, 0);
+    }
+
+    #[test]
+    fn an_h7_family_that_reports_completion_carries_the_flag_and_its_own_block() {
+        // The second encoder moves the whole word down by two and masks the
+        // parallelism field out, and its part reports the end of an operation
+        // from a block at other offsets: EOPF at bit 16, read from 0x24 and
+        // written back to 0x28. A description that dropped the flag would wait
+        // on the busy bit and acknowledge nothing.
+        let family = h7_family(
+            0x485,
+            FamilyControl {
+                start_bit: 5,
+                page_shift: 6,
+                psize: 0,
+                completion_bit: 16,
+                program: 0x02,
+                key: 0x04,
+                status: 0x24,
+                control: 0x10,
+                clear: 0x28,
+            },
+        );
+        let op = erase_op_for(&family);
+        let family = decode_family(&op)
+            .expect("the description decodes")
+            .expect("the field is present");
+        let registers = family.registers();
+        assert_eq!(registers.start_bit, 1 << 5);
+        assert_eq!(registers.page_shift, 6);
+        assert_eq!(registers.psize, 0);
+        assert_eq!(registers.program_select, 0x02);
+        assert_eq!(registers.completion_bit, 1 << 16);
+        assert_eq!(registers.key, 0x5200_2004);
+        assert_eq!(registers.status, 0x5200_2024);
+        assert_eq!(registers.control, 0x5200_2010);
+        assert_eq!(registers.clear, 0x5200_2028);
+    }
+
+    #[test]
+    fn an_h7_family_without_a_position_of_its_control_word_is_refused_by_name() {
+        // The complete object, then each position removed or zeroed in turn. The
+        // controller answers for none of them, so a description that arrives
+        // without one has to be refused with that field named rather than filled
+        // in from the controller's row: a word assembled from a default start bit
+        // is the silent path this refuses to keep.
+        let complete = json!({
+            "controller": 4,
+            "regs_base": 0x5200_2000u32,
+            "banks": 1,
+            "block": 32,
+            "sr_bsy_mask": 4,
+            "sr_error_mask": 0x07EE_0000u32,
+            "cr_page_erase": 4,
+            "page": 131072,
+            "page_dual": 131072,
+            "size_reg": 0x1FF1_E880u32,
+            "max_flash_kb": 1024,
+            "cr_start_bit": 7,
+            "cr_page_shift": 8,
+            "cr_completion_bit": 0,
+            "cr_psize": 0x30,
+            "cr_program": 0x32,
+            "regs_key": 4,
+            "regs_status": 16,
+            "regs_control": 12,
+            "regs_clear": 20,
+        });
+        assert!(decode_family(&json!({ "family": complete.clone() }))
+            .expect("a complete description decodes")
+            .is_some());
+
+        for field in [
+            "cr_start_bit",
+            "cr_page_shift",
+            "cr_completion_bit",
+            "cr_psize",
+            "cr_program",
+            "regs_key",
+            "regs_status",
+            "regs_control",
+            "regs_clear",
+        ] {
+            let mut missing = complete.clone();
+            missing.as_object_mut().expect("an object").remove(field);
+            let message = decode_family(&json!({ "family": missing }))
+                .expect_err("a description without a position must be refused");
+            assert!(message.contains(field), "{field}: {message}");
+        }
+
+        // The message is what a caller repairs the description from, so one of
+        // them is pinned: the field is named, and the reason is that the family
+        // describes its own control word.
+        let mut absent = complete.clone();
+        absent
+            .as_object_mut()
+            .expect("an object")
+            .remove("cr_start_bit");
+        let message = decode_family(&json!({ "family": absent }))
+            .expect_err("a description without a start bit must be refused");
+        assert_eq!(
+            message,
+            "family describes its own control word but cr_start_bit is missing"
+        );
+
+        // A position is a bit or an offset above the base; zero names neither,
+        // so a zero is refused with the same name. The parallelism field and the
+        // completion flag may be zero: those describe the family's encoder.
+        for field in [
+            "cr_start_bit",
+            "cr_page_shift",
+            "cr_program",
+            "regs_key",
+            "regs_status",
+            "regs_control",
+            "regs_clear",
+        ] {
+            let mut zeroed = complete.clone();
+            zeroed[field] = json!(0);
+            let message = decode_family(&json!({ "family": zeroed }))
+                .expect_err("a zero position must be refused");
+            assert!(message.contains(field), "{field}: {message}");
+        }
     }
 
     #[test]

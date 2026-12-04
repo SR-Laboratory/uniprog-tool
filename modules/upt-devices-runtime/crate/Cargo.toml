@@ -67,6 +67,11 @@ hal-libusb = []
 # description from the same numbers the layer that reads the library sends.
 [dev-dependencies]
 upt-chipdb = { path = "../upt-chipdb" }
+# The description an erase carries is written by the client crate. The round-trip
+# test builds the request through that client rather than spelling the object out
+# a second time, so the two halves of the wire format are checked against each
+# other instead of against a copy of themselves.
+upt-hal = { path = "../upt-hal" }
 
 # 同一个 sidecar 源码，按后端分别编译成两个可执行文件，
 # 供 upt.hal.ch34x_dll / upt.hal.ch34x_libusb 两个插件包使用。

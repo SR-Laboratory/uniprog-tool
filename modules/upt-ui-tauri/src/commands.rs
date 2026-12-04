@@ -1629,12 +1629,12 @@ fn controller_has_flash_path(controller: u8) -> bool {
         ) => true,
         // The H7 block exposes neither a fixed start bit nor a fixed programming
         // select: each part's whole control word is assembled from positions its
-        // family carries. The erase and program sequences for it are in the
-        // driver, but the description this layer hands to the sidecar has no
-        // field for those positions, so an H7 family would be erased through a
-        // word with nothing to start it. Its path is therefore not this layer's
-        // yet, and it stays refused rather than half driven.
-        Some(Stm32Controller::H7) => false,
+        // family carries. Those positions now travel in the description this
+        // layer hands to the sidecar, which requires them for a family of this
+        // controller and refuses one that arrives without them by name, so an H7
+        // family is driven through a word its own numbers build rather than
+        // through a word with nothing to start it.
+        Some(Stm32Controller::H7) => true,
         None => false,
     }
 }
@@ -1707,6 +1707,20 @@ fn sidecar_family(record: &chiplib::FamilyRecord) -> upt_hal::FlashFamily {
         optr_dual_bit_clear: record.optr_dual_bit_clear,
         dual_above_kb: record.dual_above_kb,
         cr_bker: record.cr_bker,
+        // The positions the family's control word is built from. They are read
+        // only for a family whose controller assembles its own word, and a
+        // family that carries none of them sends zeroes: a request for a family
+        // whose controller answers with fixed bits describes no control word, so
+        // it is not sent one.
+        cr_start_bit: record.cr_start_bit,
+        cr_page_shift: record.cr_page_shift,
+        cr_completion_bit: record.cr_completion_bit,
+        cr_psize: record.cr_psize,
+        cr_program: record.cr_program,
+        regs_key: record.regs_key,
+        regs_status: record.regs_status,
+        regs_control: record.regs_control,
+        regs_clear: record.regs_clear,
         sector_uniform: record.sector_uniform,
         // The library files each family under its device id in hex, and the
         // sidecar names the family by that id in its log. An id it cannot read
@@ -1978,19 +1992,56 @@ mod flash_route_tests {
     }
 
     #[test]
-    fn a_controller_without_a_way_to_build_its_control_word_stays_parked() {
-        // The H7 block assembles its whole control word per part: it has no
-        // fixed start bit and no fixed programming select, and the description
-        // this layer hands to the sidecar carries no positions to build one
-        // from. The driver has a path for it, so the day the description carries
-        // those numbers this expectation moves to `Internal` with the arm that
-        // answers for the controller.
+    fn an_h7_description_routes_through_the_control_word_it_carries() {
+        // The H7 block assembles its whole control word per part: it names no
+        // fixed start bit and no fixed programming select, so what it can be
+        // driven with is the positions its description carries. This expectation
+        // used to be `ExternalParked` because those positions had no field to
+        // travel in; now that they do, the driver's path is reachable.
         let mut h7 = described();
         h7.controller = 4;
+        h7.control_encoded = true;
+        h7.cr_start_bit = 7;
+        h7.cr_page_shift = 8;
+        h7.cr_psize = 0x30;
+        h7.cr_program = 0x32;
+        h7.regs_key = 0x04;
+        h7.regs_status = 0x10;
+        h7.regs_control = 0x0C;
+        h7.regs_clear = 0x14;
+        assert_eq!(flash_route("STM32H7", Some(&h7)), FlashRoute::Internal);
+        // A description that claims a control word and carries none of it is
+        // refused here rather than sent to a sidecar that would erase through a
+        // word with nothing to start it.
+        let mut incomplete = h7.clone();
+        incomplete.cr_start_bit = 0;
         assert_eq!(
-            flash_route("STM32H7", Some(&h7)),
+            flash_route("STM32H7", Some(&incomplete)),
             FlashRoute::ExternalParked
         );
+    }
+
+    #[test]
+    fn the_h7_families_the_library_describes_route_internally() {
+        // The routing answer for the descriptions that actually ship, read from
+        // the assembled library rather than spelled out here: the four families
+        // filed under the H7 controller, each carrying the positions its control
+        // word is built from. A family that lost one of them would answer
+        // `ExternalParked`, so this is what says the H7 path is open for the
+        // parts the table describes.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/chiplib.bin");
+        let library = chiplib::Chiplib::load_bin(path).expect("the assembled library loads");
+        for device_id in ["450", "480", "483", "485"] {
+            let record = library
+                .family_for(device_id)
+                .unwrap_or_else(|| panic!("family {device_id} is described"));
+            assert_eq!(record.controller, 4, "family {device_id}");
+            assert_eq!(
+                flash_route("STM32H7", Some(record)),
+                FlashRoute::Internal,
+                "family {device_id}"
+            );
+        }
     }
 }
 

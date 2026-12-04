@@ -123,6 +123,15 @@ impl SwdPortShape {
 /// family's device id and the claim that it was checked on a part travel with
 /// them: the sidecar names the family by the id, and reports the claim instead
 /// of acting on it.
+///
+/// A family whose controller assembles its whole control word per part sends
+/// the positions that word is built from as well: the start bit, the position
+/// of the sector number, the parallelism field, the programming word and the
+/// four register offsets. Those are required for such a family, because the
+/// controller answers with no fixed start bit and no fixed programming select —
+/// a description that reaches the sidecar without them would erase through a
+/// word with nothing to start it. A family whose controller answers with fixed
+/// bits carries zeroes there, and the sidecar does not read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlashFamily {
     /// Controller code: 0 F1, 1 F2, 2 Lx, 3 L4, 4 H7.
@@ -162,6 +171,26 @@ pub struct FlashFamily {
     pub dual_above_kb: u32,
     /// Control bit that names the second bank, or zero.
     pub cr_bker: u32,
+    /// Bit position that starts an operation in a control word the family
+    /// assembles, or zero for a family whose controller answers with fixed bits.
+    pub cr_start_bit: u8,
+    /// Bit position the sector number starts at in that word.
+    pub cr_page_shift: u8,
+    /// Status bit that reports a finished operation, zero where the block
+    /// reports it by clearing its busy flag.
+    pub cr_completion_bit: u8,
+    /// Parallelism bits that word carries, zero where the encoding drops them.
+    pub cr_psize: u32,
+    /// The whole control word that selects programming.
+    pub cr_program: u32,
+    /// Offset of the key register from the family's register base.
+    pub regs_key: u8,
+    /// Offset of the status register the wait reads.
+    pub regs_status: u8,
+    /// Offset of the control register the erase writes.
+    pub regs_control: u8,
+    /// Offset of the register the latched flags are written back to.
+    pub regs_clear: u8,
     /// Whether one erase unit covers the whole part at one size.
     pub sector_uniform: bool,
     /// Device id the library files this description under.
@@ -200,6 +229,15 @@ impl FlashFamily {
             "optr_dual_bit_clear": self.optr_dual_bit_clear,
             "dual_above_kb": self.dual_above_kb,
             "cr_bker": self.cr_bker,
+            "cr_start_bit": self.cr_start_bit,
+            "cr_page_shift": self.cr_page_shift,
+            "cr_completion_bit": self.cr_completion_bit,
+            "cr_psize": self.cr_psize,
+            "cr_program": self.cr_program,
+            "regs_key": self.regs_key,
+            "regs_status": self.regs_status,
+            "regs_control": self.regs_control,
+            "regs_clear": self.regs_clear,
             "sector_uniform": self.sector_uniform,
             "device_id": self.device_id,
             "verified_on_hardware": self.verified_on_hardware,
@@ -916,6 +954,18 @@ mod tests {
             optr_dual_bit_clear: false,
             dual_above_kb: 0,
             cr_bker: 0,
+            // The F1 controller answers with fixed bits, so this family
+            // describes no control word of its own: the positions travel as
+            // zeroes and the sidecar does not read them.
+            cr_start_bit: 0,
+            cr_page_shift: 0,
+            cr_completion_bit: 0,
+            cr_psize: 0,
+            cr_program: 0,
+            regs_key: 0,
+            regs_status: 0,
+            regs_control: 0,
+            regs_clear: 0,
             sector_uniform: true,
             device_id: 0x410,
             verified_on_hardware: false,
@@ -940,6 +990,18 @@ mod tests {
         assert_eq!(op["family"]["size_reg"], 0x1FFF_7E0Au64);
         assert_eq!(op["family"]["optr_reg"], 0);
         assert_eq!(op["family"]["optr_dual_bit"], 0);
+        // The positions a control word is built from travel with every family,
+        // zero for one whose controller answers with fixed bits: the sidecar
+        // reads them only for a family that assembles its own word, so a
+        // description that drops the keys entirely still drives this family.
+        assert_eq!(op["family"]["cr_start_bit"], 0);
+        assert_eq!(op["family"]["cr_page_shift"], 0);
+        assert_eq!(op["family"]["cr_psize"], 0);
+        assert_eq!(op["family"]["cr_program"], 0);
+        assert_eq!(op["family"]["regs_key"], 0);
+        assert_eq!(op["family"]["regs_status"], 0);
+        assert_eq!(op["family"]["regs_control"], 0);
+        assert_eq!(op["family"]["regs_clear"], 0);
         // The id and the claim travel too: the sidecar names the family by the
         // first and reports the second, so a request that dropped either would
         // leave it with nothing to say about the part it is erasing.
