@@ -609,14 +609,23 @@ fn decode_page_size(op: &Value) -> Result<usize, String> {
 ///   "block": 2,
 ///   "sr_bsy_mask": 1,
 ///   "sr_error_mask": 20,
-///   "cr_page_erase": 2
+///   "cr_page_erase": 2,
+///   "page": 1024,
+///   "page_dual": 1024,
+///   "optr_reg": 0,
+///   "optr_dual_bit": 0,
+///   "optr_dual_bit_small": 0,
+///   "cr_bker": 0
 /// }
 /// ```
 ///
 /// `controller` is the code the library writes into its family table (0 F1,
 /// 1 F2, 2 Lx, 3 L4, 4 H7). `block` is the programming width in bytes, and the
 /// three masks are the status bits that report work and failure and the control
-/// bits that select a page erase.
+/// bits that select a page erase. The two page sizes and the option numbers are
+/// what the erase needs to take the part's own arrangement: they are zero for a
+/// family whose bank count is fixed, and the erase then behaves as it always
+/// has.
 fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFamily>, String> {
     let Some(value) = op.get("family") else {
         return Ok(None);
@@ -635,11 +644,21 @@ fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFam
             .and_then(Value::as_u64)
             .and_then(|number| u32::try_from(number).ok())
     };
+    // A bit position is a byte. A value that does not fit is not a bit of a
+    // 32 bit register, so it is refused rather than truncated.
+    let bit = |name: &str| -> Result<u8, String> {
+        match number(name) {
+            None => Ok(0),
+            Some(value) => {
+                u8::try_from(value).map_err(|_| format!("{name} is not a bit position: {value}"))
+            }
+        }
+    };
     let controller = value
         .get("controller")
         .and_then(Value::as_u64)
         .and_then(|code| u8::try_from(code).ok());
-    upt_devices::stm32_flash::FlashFamily::from_numbers(
+    let family = upt_devices::stm32_flash::FlashFamily::from_numbers(
         controller,
         number("regs_base"),
         number("block"),
@@ -647,8 +666,15 @@ fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFam
         number("sr_error_mask"),
         number("cr_page_erase"),
     )
-    .map(Some)
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    Ok(Some(family.with_bank_option(
+        number("page").unwrap_or(0),
+        number("page_dual").unwrap_or(0),
+        number("optr_reg").unwrap_or(0),
+        bit("optr_dual_bit")?,
+        bit("optr_dual_bit_small")?,
+        number("cr_bker").unwrap_or(0),
+    )))
 }
 
 fn handle_swd_read_word(
@@ -827,6 +853,12 @@ fn handle_swd_erase_internal(
 
     let mut port = ProgrammerPort { adapter, shape };
     let mut flash = upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
+    // The part's own arrangement decides the erase unit and where the second
+    // bank's page numbering restarts. The description carries the register and
+    // the bit to ask the part; what it cannot supply is the part's capacity, so
+    // a two-bank part is refused by name rather than erased with a page size
+    // taken from the other arrangement.
+    flash.set_erase_geometry(family.and_then(|family| family.erase_geometry(None, None)));
     match flash.erase_range(address, length, &mut |_, _| {}) {
         Ok(()) => success_response(id, json!({ "erased": length })),
         Err(error) => swd_error(id, "erase", error),

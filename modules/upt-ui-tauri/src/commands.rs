@@ -1656,6 +1656,12 @@ fn sidecar_family(record: &chiplib::FamilyRecord) -> upt_hal::FlashFamily {
         sr_bsy_mask: record.sr_bsy_mask,
         sr_error_mask: record.sr_error_mask,
         cr_page_erase: record.cr_page_erase,
+        page: record.page,
+        page_dual: record.page_dual,
+        optr_reg: record.optr_reg,
+        optr_dual_bit: record.optr_dual_bit,
+        optr_dual_bit_small: record.optr_dual_bit_small,
+        cr_bker: record.cr_bker,
     }
 }
 
@@ -1796,6 +1802,10 @@ mod flash_route_tests {
             sr_error_mask: 0x0000_00F2,
             cr_page_erase: 0x0000_0002,
             cr_mass_erase: 0x0000_8004,
+            optr_reg: 0,
+            optr_dual_bit: 0,
+            optr_dual_bit_small: 0,
+            cr_bker: 0,
         };
         // The series no longer decides: a complete description of the controller
         // the driver implements is routed even from a series that was never

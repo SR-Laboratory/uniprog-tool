@@ -26,7 +26,6 @@ const REQUIRED_FAMILY_FIELDS = [
   'controller', 'regs_base', 'page_source', 'size_reg', 'program', 'erase',
   'banks', 'sector_map', ...MASK_FAMILY_FIELDS,
 ]
-
 // The erase unit is not always a family property: on F0/F1/F3 the page size is
 // carried by each part, so a family that says so is complete without one.
 const familyMissing = (entry) => {
@@ -44,6 +43,16 @@ const familyMissing = (entry) => {
   if (entry.page_source === 'family' && entry.page === undefined) missing.push('page')
   if (entry.page !== undefined && entry.page_dual !== undefined && entry.page !== entry.page_dual) {
     if (entry.optr_dual_bit === undefined) missing.push('optr_dual_bit')
+  }
+  // The bit is an index into a register, and its effect on the erase command is
+  // that the page number restarts in the second bank. Shipping the bit without
+  // either of those is shipping half a description.
+  if (entry.optr_dual_bit !== undefined) {
+    if (Number(entry.optr_reg ?? 0) === 0) missing.push('optr_reg')
+    if (Number(entry.cr_bker ?? 0) === 0) missing.push('cr_bker')
+  }
+  if (entry.optr_dual_bit_small !== undefined && entry.optr_dual_bit === undefined) {
+    missing.push('optr_dual_bit')
   }
   if (entry.page_source !== undefined && !['family', 'model'].includes(entry.page_source)) {
     missing.push('page_source(=family|model)')
@@ -178,6 +187,10 @@ function collectEntries() {
           srErrorMask: Number(entry.sr_error_mask ?? 0),
           crPageErase: Number(entry.cr_page_erase ?? 0),
           crMassErase: Number(entry.cr_mass_erase ?? 0),
+          optrReg: Number(entry.optr_reg ?? 0),
+          optrDualBit: Number(entry.optr_dual_bit ?? 0),
+          optrDualBitSmall: Number(entry.optr_dual_bit_small ?? 0),
+          crBker: Number(entry.cr_bker ?? 0),
         }
         if (missing.length === 0) familyRecords.push(record)
         if (missing.length > 0) {
@@ -220,10 +233,13 @@ const CONTROLLER_CODE = { f1: 0, f2: 1, lx: 2, l4: 3, h7: 4 }
 // -- and every offset inside it -- as it was, and it leaves the table next to
 // its own footer, where a reader that knows nothing about the segment still
 // finds it. A file written before the segment existed has none of it, which the
-// runtime reads as "no family described" rather than as an error.
+// runtime reads as "no family described" rather than as an error. The segment's
+// own version says which layout it holds: the second one adds the option
+// register, the bits that select the two-bank arrangement and the control bit
+// that names the second bank, and does not move any offset it already had.
 const MASK_MAGIC = 0x4b534d46
-const MASK_VERSION = 1
-const MASK_ENTRY_SIZE = 16
+const MASK_VERSION = 2
+const MASK_ENTRY_SIZE = 32
 const MASK_FOOTER_SIZE = 16
 
 function encodeFamilies(families) {
@@ -245,6 +261,12 @@ function encodeFamilies(families) {
     masks.writeUInt32LE((family.srErrorMask ?? 0) >>> 0, maskAt + 4)
     masks.writeUInt32LE((family.crPageErase ?? 0) >>> 0, maskAt + 8)
     masks.writeUInt32LE((family.crMassErase ?? 0) >>> 0, maskAt + 12)
+    masks.writeUInt32LE((family.optrReg ?? 0) >>> 0, maskAt + 16)
+    masks.writeUInt32LE(
+      ((family.optrDualBit ?? 0) | ((family.optrDualBitSmall ?? 0) << 8)) >>> 0,
+      maskAt + 20,
+    )
+    masks.writeUInt32LE((family.crBker ?? 0) >>> 0, maskAt + 24)
   })
   const maskFooter = Buffer.alloc(MASK_FOOTER_SIZE)
   maskFooter.writeUInt32LE(MASK_MAGIC, 0)

@@ -134,6 +134,18 @@ pub struct FlashFamily {
     pub sr_error_mask: u32,
     /// Control bits that select a page or sector erase.
     pub cr_page_erase: u32,
+    /// Erase unit when the part reports one bank.
+    pub page: u32,
+    /// Erase unit when it reports two.
+    pub page_dual: u32,
+    /// Address of the register that holds the part's stored option word.
+    pub optr_reg: u32,
+    /// Bit of that word that selects the two-bank arrangement.
+    pub optr_dual_bit: u8,
+    /// Bit that selects it on the family's smaller capacities, or zero.
+    pub optr_dual_bit_small: u8,
+    /// Control bit that names the second bank, or zero.
+    pub cr_bker: u32,
 }
 
 impl FlashFamily {
@@ -146,6 +158,12 @@ impl FlashFamily {
             "sr_bsy_mask": self.sr_bsy_mask,
             "sr_error_mask": self.sr_error_mask,
             "cr_page_erase": self.cr_page_erase,
+            "page": self.page,
+            "page_dual": self.page_dual,
+            "optr_reg": self.optr_reg,
+            "optr_dual_bit": self.optr_dual_bit,
+            "optr_dual_bit_small": self.optr_dual_bit_small,
+            "cr_bker": self.cr_bker,
         })
     }
 }
@@ -847,6 +865,12 @@ mod tests {
             sr_bsy_mask: 1,
             sr_error_mask: 0x14,
             cr_page_erase: 4,
+            page: 1024,
+            page_dual: 1024,
+            optr_reg: 0,
+            optr_dual_bit: 0,
+            optr_dual_bit_small: 0,
+            cr_bker: 0,
         };
 
         client
@@ -860,6 +884,13 @@ mod tests {
         assert_eq!(op["family"]["sr_bsy_mask"], 1);
         assert_eq!(op["family"]["sr_error_mask"], 0x14);
         assert_eq!(op["family"]["cr_page_erase"], 4);
+        // The erase unit and the option numbers travel with the family as well:
+        // the page size decides the page number, and the option word decides
+        // which unit it is.
+        assert_eq!(op["family"]["page"], 1024);
+        assert_eq!(op["family"]["page_dual"], 1024);
+        assert_eq!(op["family"]["optr_reg"], 0);
+        assert_eq!(op["family"]["optr_dual_bit"], 0);
     }
 
     #[test]

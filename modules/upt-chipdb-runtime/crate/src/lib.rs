@@ -14,9 +14,15 @@ const FOOTER_SIZE: usize = 12;
 /// Marks the controller mask segment that sits in front of the family table.
 const MASK_MAGIC: u32 = 0x4b53_4d46;
 /// The only layout of that segment this reader understands.
-const MASK_VERSION: u32 = 1;
-/// Four words per family: busy, error, page erase, mass erase.
-const MASK_ENTRY_SIZE: usize = 16;
+///
+/// A file written for the first layout carries none of the option-register
+/// numbers below, so it reads as no family table at all rather than as a table
+/// whose bank arrangement is unknown.
+const MASK_VERSION: u32 = 2;
+/// Eight words per family: busy, error, page erase, mass erase, the address of
+/// the option register, the two bits that select the two-bank arrangement, the
+/// control bit that names the second bank, and a word kept for the next value.
+const MASK_ENTRY_SIZE: usize = 32;
 /// Magic, byte length, count and the segment's own version.
 const MASK_FOOTER_SIZE: usize = 16;
 
@@ -44,6 +50,22 @@ pub struct FamilyRecord {
     pub cr_page_erase: u32,
     /// Control bits that select a whole-chip erase.
     pub cr_mass_erase: u32,
+    /// Address of the register that holds the part's stored option word.
+    ///
+    /// Zero for a family that carries no such option, which is every family
+    /// whose bank count is a fixed property of the part.
+    pub optr_reg: u32,
+    /// Bit in that word that selects the two-bank arrangement when the part is
+    /// at the family's largest flash capacity.
+    ///
+    /// Zero for a family that has no such choice.
+    pub optr_dual_bit: u8,
+    /// Bit that selects the arrangement on the smaller capacities, zero when one
+    /// bit decides at every capacity.
+    pub optr_dual_bit_small: u8,
+    /// Control bit that names the second bank, zero when the family has no such
+    /// bit described.
+    pub cr_bker: u32,
 }
 
 impl FamilyRecord {
@@ -99,6 +121,22 @@ impl FamilyRecord {
         }
         if self.cr_mass_erase == 0 {
             missing.push("cr_mass_erase");
+        }
+        // A family whose erase unit changes with the bank arrangement has to say
+        // which bit selects it: without that the page size is a guess, and the
+        // erase of a two-bank part would take the single-bank unit.
+        if self.page != self.page_dual && self.optr_dual_bit == 0 {
+            missing.push("optr_dual_bit");
+        }
+        // The bit is worth nothing without the register it lives in.
+        if self.optr_dual_bit != 0 && self.optr_reg == 0 {
+            missing.push("optr_reg");
+        }
+        // Same reason as the option bit: the page number restarts in the second
+        // bank, so an erase that does not name the bank erases the same page in
+        // the first one instead.
+        if self.optr_dual_bit != 0 && self.cr_bker == 0 {
+            missing.push("cr_bker");
         }
         missing
     }
@@ -166,7 +204,8 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
                 file[at + offset + 3],
             ])
         };
-        let [sr_bsy_mask, sr_error_mask, cr_page_erase, cr_mass_erase] = *mask;
+        let [sr_bsy_mask, sr_error_mask, cr_page_erase, cr_mass_erase, optr_reg, bits, cr_bker, _] =
+            *mask;
         out.push(FamilyRecord {
             device_id: String::from_utf8_lossy(&raw_id[..end]).into_owned(),
             controller: file[at + 16],
@@ -180,6 +219,10 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
             sr_error_mask,
             cr_page_erase,
             cr_mass_erase,
+            optr_reg,
+            optr_dual_bit: bits as u8,
+            optr_dual_bit_small: (bits >> 8) as u8,
+            cr_bker,
         });
     }
     out
@@ -191,7 +234,7 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
 /// it existed has nothing there and this returns `None`. The entry count and the
 /// segment version both have to match what this reader expects: a segment that
 /// disagrees with the table it precedes describes some other table.
-fn parse_family_masks(file: &[u8], table_start: usize, count: usize) -> Option<Vec<[u32; 4]>> {
+fn parse_family_masks(file: &[u8], table_start: usize, count: usize) -> Option<Vec<[u32; 8]>> {
     let footer_at = table_start.checked_sub(MASK_FOOTER_SIZE)?;
     let footer = &file[footer_at..table_start];
     let word = |offset: usize| {
@@ -222,7 +265,16 @@ fn parse_family_masks(file: &[u8], table_start: usize, count: usize) -> Option<V
                 file[at + offset + 3],
             ])
         };
-        out.push([word(0), word(4), word(8), word(12)]);
+        out.push([
+            word(0),
+            word(4),
+            word(8),
+            word(12),
+            word(16),
+            word(20),
+            word(24),
+            word(28),
+        ]);
     }
     Some(out)
 }
@@ -1820,6 +1872,10 @@ mod family_table_tests {
                 record.sr_error_mask,
                 record.cr_page_erase,
                 record.cr_mass_erase,
+                record.optr_reg,
+                u32::from(record.optr_dual_bit) | (u32::from(record.optr_dual_bit_small) << 8),
+                record.cr_bker,
+                0,
             ] {
                 masks.extend_from_slice(&mask.to_le_bytes());
             }
@@ -1863,6 +1919,10 @@ mod family_table_tests {
             sr_error_mask: 0x07EE_0000,
             cr_page_erase: 0x0000_0004,
             cr_mass_erase: 0x0000_0008,
+            optr_reg: 0x5200_201C,
+            optr_dual_bit: 22,
+            optr_dual_bit_small: 0,
+            cr_bker: 0x0000_0800,
         }
     }
 
@@ -1919,6 +1979,52 @@ mod family_table_tests {
         assert_eq!(parsed[1].cr_mass_erase, 0x0000_0208);
         assert_eq!(parsed[2].sr_error_mask, 0x0000_00FA);
         assert_eq!(parsed[2].cr_mass_erase, 0x0000_8004);
+    }
+
+    #[test]
+    fn the_option_register_numbers_survive_the_round_trip() {
+        // The four numbers travel in the mask segment rather than in the record,
+        // so a reader that took them out of the record would take the next
+        // family's masks instead.
+        let parsed = parse_families(&tail(&[sample()]));
+        assert_eq!(parsed[0].optr_reg, 0x5200_201C);
+        assert_eq!(parsed[0].optr_dual_bit, 22);
+        assert_eq!(parsed[0].optr_dual_bit_small, 0);
+        assert_eq!(parsed[0].cr_bker, 0x0000_0800);
+    }
+
+    #[test]
+    fn the_two_option_bits_are_carried_apart() {
+        let mut record = sample();
+        record.optr_dual_bit = 22;
+        record.optr_dual_bit_small = 21;
+        let parsed = parse_families(&tail(&[record]));
+        assert_eq!(parsed[0].optr_dual_bit, 22);
+        assert_eq!(parsed[0].optr_dual_bit_small, 21);
+    }
+
+    #[test]
+    fn a_mask_segment_of_the_older_layout_yields_no_families() {
+        // The first layout carried four words per family and no option numbers.
+        // Reading it as the wider layout would pull each family's option
+        // address out of the next family's masks, so it is refused whole.
+        let mut out = Vec::new();
+        let mut masks = Vec::new();
+        for mask in [0x0001_0000u32, 0x00F2, 0x0002, 0x8004] {
+            masks.extend_from_slice(&mask.to_le_bytes());
+        }
+        out.extend_from_slice(&masks);
+        out.extend_from_slice(&MASK_MAGIC.to_le_bytes());
+        out.extend_from_slice(&(masks.len() as u32).to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        let mut raw = [0u8; FAMILY_ENTRY_SIZE];
+        raw[..3].copy_from_slice(b"470");
+        out.extend_from_slice(&raw);
+        out.extend_from_slice(&FAMILY_MAGIC.to_le_bytes());
+        out.extend_from_slice(&(FAMILY_ENTRY_SIZE as u32).to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        assert!(parse_families(&out).is_empty());
     }
 
     #[test]
@@ -1987,6 +2093,10 @@ mod family_completeness_tests {
             sr_error_mask: 0x0000_00F2,
             cr_page_erase: 0x0000_0002,
             cr_mass_erase: 0x0000_0004,
+            optr_reg: 0,
+            optr_dual_bit: 0,
+            optr_dual_bit_small: 0,
+            cr_bker: 0,
         }
     }
 
@@ -2060,5 +2170,43 @@ mod family_completeness_tests {
         record.flags &= !0b1000;
         assert_eq!(record.missing_fields(), vec!["page"]);
         assert!(!record.is_complete());
+    }
+
+    #[test]
+    fn a_changing_erase_unit_without_its_selecting_bit_is_named() {
+        // A family whose two arrangements have different erase units has to say
+        // which bit selects one, or the erase takes the wrong unit for the part
+        // in front of it.
+        let mut record = complete();
+        record.page = 4096;
+        record.page_dual = 2048;
+        assert_eq!(record.missing_fields(), vec!["optr_dual_bit"]);
+    }
+
+    #[test]
+    fn an_option_bit_without_its_register_or_bank_bit_is_named() {
+        // The bit is an index into a register and its meaning is the bank's
+        // page number restarting, so both the register and the control bit have
+        // to travel with it.
+        let mut record = complete();
+        record.page = 4096;
+        record.page_dual = 2048;
+        record.optr_dual_bit = 22;
+        assert_eq!(record.missing_fields(), vec!["optr_reg", "cr_bker"]);
+        record.optr_reg = 0x4002_2020;
+        assert_eq!(record.missing_fields(), vec!["cr_bker"]);
+        record.cr_bker = 0x0000_0800;
+        assert!(record.missing_fields().is_empty(), "{record:?}");
+    }
+
+    #[test]
+    fn one_erase_unit_and_no_option_bit_stays_complete() {
+        // Every family whose bank count is fixed looks like this; requiring an
+        // option bit there would park all of them.
+        let mut record = complete();
+        record.optr_reg = 0x4002_2020;
+        record.optr_dual_bit = 0;
+        record.cr_bker = 0;
+        assert!(record.missing_fields().is_empty(), "{record:?}");
     }
 }

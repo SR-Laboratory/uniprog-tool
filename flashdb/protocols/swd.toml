@@ -1186,6 +1186,12 @@ cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
 verified_on_hardware = false
 page_dual          = 2048
 optr_dual_bit      = 22
+# flash_regs_base + 0x20, the offset the driver's register table gives OPTR
+# (stm32l4x.c:191, base at stm32l4x.c:2015)
+optr_reg           = 0x40022020
+# FLASH_BKER, BIT(11): names the second bank while the page number restarts
+# (stm32l4x.h:26, cr_bker_mask at stm32l4x.c:2017, used at stm32l4x.c:1460)
+cr_bker            = 0x00000800
 device_id = 0x469
 name = "STM32G47/G48xx"
 max_flash_kb = 512
@@ -1209,6 +1215,8 @@ verified_on_hardware = false
 page_dual          = 4096
 optr_dual_bit      = 22
 optr_dual_bit_small = 21
+optr_reg           = 0x40022020
+cr_bker            = 0x00000800
 device_id = 0x470
 name = "STM32L4R/L4Sxx"
 max_flash_kb = 2048
@@ -1232,6 +1240,8 @@ verified_on_hardware = false
 page_dual          = 4096
 optr_dual_bit      = 22
 optr_dual_bit_small = 21
+optr_reg           = 0x40022020
+cr_bker            = 0x00000800
 device_id = 0x471
 name = "STM32L4P/L4Qxx"
 max_flash_kb = 1024
