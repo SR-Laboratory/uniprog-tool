@@ -555,7 +555,10 @@ pub(crate) mod tests {
     }
 
     impl FakePort {
-        pub(crate) fn run<T>(&self, script: impl FnOnce(&mut InternalFlash<'_>) -> T) -> (T, Vec<(u32, u32)>) {
+        pub(crate) fn run<T>(
+            &self,
+            script: impl FnOnce(&mut InternalFlash<'_>) -> T,
+        ) -> (T, Vec<(u32, u32)>) {
             let writes = Rc::clone(&self.writes);
             let reads = Rc::clone(&self.reads);
             let busy = Rc::clone(&self.busy_polls);

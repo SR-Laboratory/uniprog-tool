@@ -1600,7 +1600,18 @@ enum FlashRoute {
     ExternalParked,
 }
 
-fn flash_route(family: &str) -> FlashRoute {
+fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> FlashRoute {
+    // A description, when one reaches this point, decides on its own. Routing on
+    // the series alone would send a part whose flash block has not been described
+    // to the one block that has, which is how a write lands in the wrong
+    // registers.
+    if let Some(record) = description {
+        return if record.is_complete() {
+            FlashRoute::Internal
+        } else {
+            FlashRoute::ExternalParked
+        };
+    }
     // Only the F1 controller's register block has been described. This is what
     // keeps every other family from being programmed through it: a part whose
     // family is unknown or not yet described is refused rather than written to
@@ -1687,16 +1698,41 @@ mod flash_route_tests {
         // reference and exercised on a part.
         // The generic hint means the family was never established, so the
         // registers that would be written are not known either.
-        assert_eq!(flash_route("STM32"), FlashRoute::ExternalParked);
-        assert_eq!(flash_route("STM32F4xx"), FlashRoute::ExternalParked);
-        assert_eq!(flash_route("STM32F1"), FlashRoute::Internal);
+        assert_eq!(flash_route("STM32", None), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("STM32F4xx", None), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("STM32F1", None), FlashRoute::Internal);
 
         // Everything else refuses. The RP2 parts are parked because their flash
         // sits behind a bridge nothing has been proved against; the rest because
         // nobody has described where their controller keeps its registers.
-        assert_eq!(flash_route("RP2"), FlashRoute::ExternalParked);
-        assert_eq!(flash_route("MSPM0"), FlashRoute::ExternalParked);
-        assert_eq!(flash_route(""), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("RP2", None), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("MSPM0", None), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("", None), FlashRoute::ExternalParked);
+
+        // A description decides on its own, whether or not it is complete: a
+        // family whose block has been described is routed even when its series is
+        // not the one that used to be allowed, and an incomplete one is refused
+        // even when it is.
+        let complete = upt_chipdb::FamilyRecord {
+            device_id: "419".into(),
+            controller: 1,
+            flags: 0,
+            page: 16384,
+            page_dual: 16384,
+            regs_base: 0x4002_3C00,
+            size_reg: 0x1FFF_7A22,
+            block: 2,
+        };
+        assert_eq!(
+            flash_route("STM32F4xx", Some(&complete)),
+            FlashRoute::Internal
+        );
+        let mut incomplete = complete.clone();
+        incomplete.regs_base = 0;
+        assert_eq!(
+            flash_route("STM32F1", Some(&incomplete)),
+            FlashRoute::ExternalParked
+        );
     }
 }
 
@@ -1721,7 +1757,7 @@ async fn swd_flash_erase(
     let selection = ensure_debug_selection(&state, &mut router)?;
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
 
-    if flash_route(&family) == FlashRoute::Internal {
+    if flash_route(&family, None) == FlashRoute::Internal {
         // Both operations on an internal flash go through the sidecar, so the
         // erase and the write that follows it share one implementation and can
         // be checked together.
@@ -1753,7 +1789,7 @@ async fn swd_flash_erase(
     // still compiled, so it keeps being checked; it is reached only once
     // `flash_route` stops answering `ExternalParked`. Commenting it out instead
     // would mean it silently stopped being verified.
-    if flash_route(&family) == FlashRoute::ExternalParked {
+    if flash_route(&family, None) == FlashRoute::ExternalParked {
         return Err(parked_external_flash(&family));
     }
 
@@ -1798,7 +1834,7 @@ async fn swd_flash_write(
     let selection = ensure_debug_selection(&state, &mut router)?;
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
 
-    if flash_route(&family) == FlashRoute::Internal {
+    if flash_route(&family, None) == FlashRoute::Internal {
         // Programming an internal flash means writing one halfword at a time,
         // which the debugger cannot do: this adapter's access port truncates
         // every address to a four byte boundary. The part's own core can, so the
@@ -1856,7 +1892,7 @@ async fn swd_flash_write(
         // still compiled, so it keeps being checked; it is reached only once
         // `flash_route` stops answering `ExternalParked`. Commenting it out instead
         // would mean it silently stopped being verified.
-        if flash_route(&family) == FlashRoute::ExternalParked {
+        if flash_route(&family, None) == FlashRoute::ExternalParked {
             return Err(parked_external_flash(&family));
         }
 

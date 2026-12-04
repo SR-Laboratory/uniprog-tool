@@ -90,7 +90,8 @@ pub fn find_family<'a>(families: &'a [FamilyRecord], device_id: &str) -> Option<
     let wanted = device_id.trim_start_matches("0x").trim_start_matches('0');
     families.iter().find(|family| {
         let id = family.device_id.trim_start_matches('0');
-        !family.device_id.is_empty() && id.eq_ignore_ascii_case(if wanted.is_empty() { "0" } else { wanted })
+        !family.device_id.is_empty()
+            && id.eq_ignore_ascii_case(if wanted.is_empty() { "0" } else { wanted })
     })
 }
 
