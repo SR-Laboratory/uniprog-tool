@@ -66,6 +66,16 @@ const familyMissing = (entry) => {
   if (entry.sector_map !== undefined && !['uniform', 'f4_pattern'].includes(entry.sector_map)) {
     missing.push('sector_map(=uniform|f4_pattern)')
   }
+  // A stepped map is a rule rather than a table: four sectors of an eighth of
+  // the largest, one of half of it, then the largest. The runtime builds it from
+  // the smallest sector, so the two numbers have to be the same rule or the map
+  // it erases is not the one the part has.
+  if (entry.sector_map === 'f4_pattern') {
+    const smallest = Number(entry.page ?? 0)
+    if (smallest === 0 || Number(entry.sector_max_kb ?? 0) * 1024 !== smallest * 8) {
+      missing.push('sector_max_kb(=8*page)')
+    }
+  }
   if (entry.page_source !== undefined && !['family', 'model'].includes(entry.page_source)) {
     missing.push('page_source(=family|model)')
   }

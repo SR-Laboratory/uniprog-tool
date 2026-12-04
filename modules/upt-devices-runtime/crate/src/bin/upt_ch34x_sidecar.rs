@@ -880,10 +880,11 @@ fn handle_swd_erase_internal(
     let mut port = ProgrammerPort { adapter, shape };
     let mut flash = upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
     // The part's own arrangement decides the erase unit and where the second
-    // bank's page numbering restarts. The erase reads the part's capacity from
+    // bank's numbering restarts, and on a family whose sectors step it decides
+    // the size of every one of them. The erase reads the part's capacity from
     // the register the description names, so a family that describes no
-    // arrangement, or one whose erase unit is a stepped sector map, is acted on
-    // exactly as before while a two-bank part is erased by its own numbers.
+    // arrangement is acted on exactly as before while a described part is erased
+    // by its own numbers.
     let geometry = match family {
         Some(family) => match family.erase_geometry() {
             Ok(geometry) => geometry,

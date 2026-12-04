@@ -35,8 +35,10 @@ flash_size_virtual = true
 # ---------------------------------------------------------------------------
 # Device id -> density class
 #
-# page         smallest erase unit in bytes
-# sector_max_kb  F2/F4/F7 use variable sectors; this is the largest of them
+# page         smallest erase unit in bytes; on an entry whose sector_map steps,
+#              its smallest sector, which is what the map is built from
+# sector_max_kb  F2/F4/F7 use variable sectors; this is the largest of them, and
+#              the compile refuses an entry where it is not eight times `page`
 # size_reg     flash capacity register for this family
 # regs_base    flash controller registers
 #
@@ -911,6 +913,10 @@ name = "F76x/77x"
 max_flash_kb = 2048
 sector_max_kb = 256
 page = 32768
+# The two-bank arrangement erases in half the bytes: the largest sector is
+# halved and the smallest sector with it (stm32f2x.c:1169, :902), so the
+# dual-bank entry names 16 KiB rather than 32.
+page_dual = 16384
 size_reg = 0x1FF0F442
 # OPTCR again (stm32f2x.c:128, :134)
 optr_reg = 0x40023C14

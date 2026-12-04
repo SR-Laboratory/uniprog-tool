@@ -505,9 +505,11 @@ pub struct FlashFamily {
     pub sr_error_mask: u32,
     /// Control bits that select a page or sector erase.
     pub cr_page_erase: u32,
-    /// Erase unit when the part reports one bank.
+    /// Erase unit when the part reports one bank, or the smallest sector of that
+    /// arrangement on a family whose sectors step.
     pub page_single: u32,
-    /// Erase unit when it reports two.
+    /// Erase unit when it reports two, or the smallest sector of that
+    /// arrangement on a family whose sectors step.
     pub page_dual: u32,
     /// Address of the register that reports the part's flash capacity.
     pub size_reg: u32,
@@ -520,9 +522,11 @@ pub struct FlashFamily {
     pub bank_select: u32,
     /// Whether one erase unit covers the whole part at one size.
     ///
-    /// False for the families whose erase unit is a stepped sector map: their
-    /// page number is not a capacity divided by a page size, so no single page
-    /// size describes an erase there.
+    /// False for the families whose sectors step: four of an eighth of the
+    /// largest, one of half, then the largest. Their sector number is not a
+    /// capacity divided by one size, so `page` names the smallest sector there
+    /// and the rest of the map is built from the rule it came from
+    /// (`stm32f2x.c:899-906`).
     pub sector_uniform: bool,
 }
 
@@ -535,9 +539,11 @@ pub struct FlashFamily {
 /// half instead of defaulting it.
 #[derive(Debug, Clone, Copy)]
 pub struct FamilyBanks {
-    /// Erase unit when the part reports one bank.
+    /// Erase unit when the part reports one bank, or the smallest sector of that
+    /// arrangement on a family whose sectors step.
     pub page_single: u32,
-    /// Erase unit when it reports two.
+    /// Erase unit when it reports two, or the smallest sector of that
+    /// arrangement on a family whose sectors step.
     pub page_dual: u32,
     /// Address of the register that reports the part's flash capacity, in KiB.
     pub size_reg: u32,
@@ -547,7 +553,8 @@ pub struct FamilyBanks {
     pub option: Option<BankOption>,
     /// Control bit that names the second bank, zero when none is described.
     pub bank_select: u32,
-    /// Whether one erase unit covers the whole part at one size.
+    /// Whether one erase unit covers the whole part at one size, false for a
+    /// family whose sectors step.
     pub sector_uniform: bool,
 }
 
@@ -637,21 +644,14 @@ impl FlashFamily {
     /// anything, so a part that reports no usable capacity is refused there
     /// rather than served a page size taken from the other arrangement.
     ///
-    /// A family whose erase unit is a stepped sector map is refused by name. Its
-    /// page number is not the address divided by one page size, so handing it a
-    /// geometry would name pages the controller does not have.
+    /// A family whose sectors step in size is described as such rather than
+    /// refused. Its `page` and `page_dual` are then the smallest sector of the
+    /// arrangement, and the rest of the map follows from the rule those numbers
+    /// were read from (`stm32f2x.c:899-906`).
     pub fn erase_geometry(&self) -> Result<Option<EraseGeometry>, SwdError> {
         let Some(option) = self.bank_option else {
             return Ok(None);
         };
-        if !self.sector_uniform {
-            return Err(SwdError::new(
-                "erase",
-                "this family's erase unit is a stepped sector map rather than one page \
-                 size, which the page numbering here does not describe (sector_map)"
-                    .to_string(),
-            ));
-        }
         Ok(Some(EraseGeometry {
             page_single: self.page_single,
             page_dual: self.page_dual,
@@ -659,6 +659,11 @@ impl FlashFamily {
             bank_select: self.bank_select,
             size_reg: self.size_reg,
             max_capacity_kb: self.max_capacity_kb,
+            sector_map: if self.sector_uniform {
+                SectorMap::Uniform
+            } else {
+                SectorMap::Stepped
+            },
         }))
     }
 
@@ -721,6 +726,41 @@ impl BankOption {
     }
 }
 
+/// Whether a family's sectors are all one size, or step up from the bottom.
+///
+/// The stepped map is a rule rather than a table: four sectors of an eighth of
+/// the largest, one of half of it, then the largest until the bank is full
+/// (`stm32f2x.c:899-906`, built by `setup_bank` at `:935-951`). A family that
+/// names it carries its smallest sector in `page` and `page_dual`, because the
+/// largest is the size the rule divides by eight (`stm32f2x.c:902`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectorMap {
+    /// One erase unit covers the whole part at one size.
+    Uniform,
+    /// Sectors step from an eighth of the largest, to half of it, to the
+    /// largest.
+    Stepped,
+}
+
+/// One sector of a part's flash, as the erase path names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sector {
+    /// Address of the sector's first byte.
+    pub address: u32,
+    /// Bytes in the sector.
+    ///
+    /// The last sector of a bank can be smaller than the rule: it is cut down to
+    /// what is left of the capacity, which is how the map is filled in when the
+    /// capacity does not end on a sector boundary (`stm32f2x.c:942-946`).
+    pub size: u32,
+    /// The number the controller takes for this sector, counted from the first
+    /// sector of its own bank: the second bank restarts at zero
+    /// (`stm32f2x.c:630-638`).
+    pub number: u32,
+    /// Whether the sector sits in the bank the family's bank bit names.
+    pub second_bank: bool,
+}
+
 /// What a two-bank arrangement changes about an erase.
 ///
 /// The option word decides which arrangement the part is in, and the arrangement
@@ -729,9 +769,11 @@ impl BankOption {
 /// always run: one fixed page size and no bank to name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EraseGeometry {
-    /// Erase unit when the part reports one bank.
+    /// Erase unit when the part reports one bank, or the smallest sector of that
+    /// arrangement when the map steps.
     pub page_single: u32,
-    /// Erase unit when it reports two.
+    /// Erase unit when it reports two, or the smallest sector of that
+    /// arrangement when the map steps.
     pub page_dual: u32,
     /// The option register and bits, when the family has the arrangement.
     pub bank_option: Option<BankOption>,
@@ -741,17 +783,259 @@ pub struct EraseGeometry {
     pub size_reg: u32,
     /// Largest capacity the family has, in KiB.
     pub max_capacity_kb: u32,
+    /// Whether one erase unit covers the part, or its sectors step.
+    pub sector_map: SectorMap,
+}
+
+impl EraseGeometry {
+    /// What this description says about a part that reports `capacity_kb` and is
+    /// in the arrangement `two_banks` names.
+    ///
+    /// Every sector is named with its address, its size and the bank it belongs
+    /// to, so a caller can see the map an erase runs against instead of one
+    /// erase unit standing for all of them.
+    pub fn sectors(&self, capacity_kb: u32, two_banks: bool) -> Result<Vec<Sector>, SwdError> {
+        self.layout(capacity_kb, two_banks)?.sectors()
+    }
+
+    /// The arrangement an erase of such a part runs under.
+    ///
+    /// The unit comes from the arrangement, the bank boundary from the capacity,
+    /// and the second bank's numbering from the bank bit. A part whose numbers
+    /// cannot describe a map is refused here by name rather than erased through a
+    /// guess: a zero unit cannot be divided by, and a two-bank part without a
+    /// bank bit would erase the first bank's sector instead of the second one's.
+    fn layout(&self, capacity_kb: u32, two_banks: bool) -> Result<EraseLayout, SwdError> {
+        let smallest = if two_banks {
+            self.page_dual
+        } else {
+            self.page_single
+        };
+        if smallest == 0 {
+            return Err(SwdError::new(
+                "erase",
+                "a page size of zero cannot describe a page".to_string(),
+            ));
+        }
+        if two_banks && self.bank_select == 0 {
+            return Err(SwdError::new(
+                "erase",
+                "this part reports two banks, and the description names no control bit \
+                 that selects the second one (missing bank_select)"
+                    .to_string(),
+            ));
+        }
+        // The two banks are arranged the same way and each holds half of the
+        // capacity, which is where the second bank's numbering starts
+        // (`stm32f2x.c:1201-1203`).
+        let banks: u32 = if two_banks { 2 } else { 1 };
+        let capacity = capacity_kb.checked_mul(1024).ok_or_else(|| {
+            SwdError::new(
+                "erase",
+                format!("a capacity of {capacity_kb} KiB is not a number of bytes"),
+            )
+        })?;
+        let bank_bytes = capacity / banks;
+        let sectors = match self.sector_map {
+            SectorMap::Uniform => BankSectors::Uniform { unit: smallest },
+            SectorMap::Stepped => {
+                let largest = smallest.checked_mul(8).ok_or_else(|| {
+                    SwdError::new(
+                        "erase",
+                        format!("a smallest sector of {smallest} bytes has no largest sector"),
+                    )
+                })?;
+                BankSectors::Stepped(SteppedMap { largest })
+            }
+        };
+        let bank_sectors = match sectors {
+            BankSectors::Uniform { unit } => bank_bytes / unit,
+            BankSectors::Stepped(map) => map.count_for(bank_bytes),
+        };
+        if bank_sectors == 0 {
+            return Err(SwdError::new(
+                "erase",
+                format!(
+                    "a capacity of {capacity_kb} KiB is less than one erase unit of \
+                     {smallest} bytes"
+                ),
+            ));
+        }
+        Ok(EraseLayout {
+            sectors,
+            bank_bytes,
+            bank_sectors,
+            bank_select: if two_banks { self.bank_select } else { 0 },
+        })
+    }
+}
+
+/// How the sectors of one bank are sized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BankSectors {
+    /// Every sector is one erase unit.
+    Uniform { unit: u32 },
+    /// The sectors step through the rule.
+    Stepped(SteppedMap),
+}
+
+/// The stepped map, as the rule names it (`stm32f2x.c:899-906`).
+///
+/// Only the largest sector is held: the smallest is an eighth of it, the medium
+/// one is half, and every sector past those is the largest, so the whole map
+/// follows from that one number and the capacity it is filled into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SteppedMap {
+    /// Bytes in the largest sector.
+    largest: u32,
+}
+
+impl SteppedMap {
+    /// Sectors of the smallest size at the bottom of a bank.
+    const SMALL_SECTORS: u32 = 4;
+
+    /// Bytes in the sector at `index` of one bank, before the last one is cut
+    /// down to what is left of the capacity.
+    fn size_at(&self, index: u32) -> u32 {
+        if index < Self::SMALL_SECTORS {
+            self.largest / 8
+        } else if index == Self::SMALL_SECTORS {
+            self.largest / 2
+        } else {
+            self.largest
+        }
+    }
+
+    /// Where the sector at `index` starts, counted from the bank's first byte.
+    ///
+    /// Each sector starts where the one before it ended, which is how the
+    /// reference fills its table in (`stm32f2x.c:889-897`, `:940-950`).
+    fn offset_at(&self, index: u32) -> u32 {
+        let small = self.size_at(0);
+        if index <= Self::SMALL_SECTORS {
+            return index * small;
+        }
+        // Past the medium sector every step is the largest size, so the sum does
+        // not have to be walked one sector at a time.
+        Self::SMALL_SECTORS * small
+            + self.size_at(Self::SMALL_SECTORS)
+            + (index - Self::SMALL_SECTORS - 1) * self.largest
+    }
+
+    /// The sector an offset from the bank's first byte falls in.
+    fn index_of(&self, offset: u32) -> u32 {
+        let small = self.size_at(0);
+        let after_small = Self::SMALL_SECTORS * small;
+        if offset < after_small {
+            return offset / small;
+        }
+        let after_medium = after_small + self.size_at(Self::SMALL_SECTORS);
+        if offset < after_medium {
+            return Self::SMALL_SECTORS;
+        }
+        Self::SMALL_SECTORS + 1 + (offset - after_medium) / self.largest
+    }
+
+    /// Sectors one bank of `bank_bytes` has.
+    ///
+    /// Counted the way the reference counts them: sizes are added until the
+    /// capacity is used up, so a bank that ends inside a sector ends with a
+    /// smaller one (`stm32f2x.c:920-930`).
+    fn count_for(&self, bank_bytes: u32) -> u32 {
+        let mut index = 0;
+        while self.offset_at(index) < bank_bytes {
+            index += 1;
+        }
+        index
+    }
 }
 
 /// The arrangement one erase actually runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EraseLayout {
-    /// Bytes covered by one erase unit.
-    page: u32,
-    /// Pages in the first bank, zero when the part reports one bank.
-    bank1_pages: u32,
-    /// Control bit that names the second bank, zero when there is none.
+    /// How the sectors of one bank are sized.
+    sectors: BankSectors,
+    /// Bytes in each bank: half the part's capacity on a two-bank part.
+    bank_bytes: u32,
+    /// Sectors in one bank, both banks being arranged the same way.
+    bank_sectors: u32,
+    /// Control bit that names the second bank, zero when there is one bank.
     bank_select: u32,
+}
+
+impl EraseLayout {
+    /// The sector that holds `offset`, counted from the part's flash base.
+    fn sector_at(&self, offset: u32) -> Result<Sector, SwdError> {
+        let second_bank = self.bank_select != 0 && offset >= self.bank_bytes;
+        let bank_start = if second_bank { self.bank_bytes } else { 0 };
+        let local = offset - bank_start;
+        let (number, start, size) = match self.sectors {
+            BankSectors::Uniform { unit } => {
+                let number = local / unit;
+                (number, number * unit, unit)
+            }
+            BankSectors::Stepped(map) => {
+                // An address past the capacity has no sector to name. On a
+                // stepped map the number is not the address divided by one
+                // size, so the map has to say where it ends rather than let
+                // the arithmetic run on.
+                if local >= self.bank_bytes {
+                    return Err(SwdError::new(
+                        "erase",
+                        format!(
+                            "0x{:08X} is past the last sector this part describes",
+                            FLASH_BASE + offset
+                        ),
+                    ));
+                }
+                let number = map.index_of(local);
+                let start = map.offset_at(number);
+                let size = map.size_at(number).min(self.bank_bytes - start);
+                (number, start, size)
+            }
+        };
+        Ok(Sector {
+            address: FLASH_BASE + bank_start + start,
+            size,
+            number,
+            second_bank,
+        })
+    }
+
+    /// Where the sector at `index` of a bank starts, from that bank's first byte.
+    fn start_of(&self, index: u32) -> u32 {
+        match self.sectors {
+            BankSectors::Uniform { unit } => index * unit,
+            BankSectors::Stepped(map) => map.offset_at(index),
+        }
+    }
+
+    /// Every sector of the part, in address order.
+    fn sectors(&self) -> Result<Vec<Sector>, SwdError> {
+        let banks = if self.bank_select != 0 { 2 } else { 1 };
+        let mut sectors = Vec::with_capacity((self.bank_sectors * banks) as usize);
+        for bank in 0..banks {
+            for index in 0..self.bank_sectors {
+                sectors.push(self.sector_at(bank * self.bank_bytes + self.start_of(index))?);
+            }
+        }
+        Ok(sectors)
+    }
+
+    /// How many bytes from `address` to the end of the erase unit it falls in.
+    ///
+    /// The step is the unit the address falls in rather than one number for the
+    /// part: a stepped map's sectors are not one size, so stepping by a fixed
+    /// number would erase one of them twice and leave the next one behind.
+    fn step_from(&self, address: u32) -> Result<usize, SwdError> {
+        match self.sectors {
+            BankSectors::Uniform { unit } => Ok((unit - address % unit) as usize),
+            BankSectors::Stepped(_) => {
+                let sector = self.sector_at(flash_offset(address)?)?;
+                Ok((sector.size - (address - sector.address)) as usize)
+            }
+        }
+    }
 }
 
 /// Lock bit in the control register; set means the controller is locked.
@@ -770,6 +1054,21 @@ const CONTROL_PAGE_SHIFT: u32 = 3;
 /// family this driver describes puts its flash at the same base: the second bank
 /// of a two-bank part starts above it, at the middle of the capacity.
 const FLASH_BASE: u32 = 0x0800_0000;
+
+/// An address's distance from the part's flash base.
+///
+/// A page number counts sectors from the first byte of the part's flash, so an
+/// address below the base names none of them. Refusing it here keeps a caller
+/// that passed an SRAM or peripheral address from erasing a sector near the
+/// bottom of the part instead.
+fn flash_offset(address: u32) -> Result<u32, SwdError> {
+    address.checked_sub(FLASH_BASE).ok_or_else(|| {
+        SwdError::new(
+            "erase",
+            format!("0x{address:08X} is below the flash base 0x{FLASH_BASE:08X}"),
+        )
+    })
+}
 
 /// Errors that mean the last operation did not take.
 const STATUS_ERRORS: u32 = (1 << 2) | (1 << 4);
@@ -941,11 +1240,10 @@ impl<'a> InternalFlash<'a> {
         ))
     }
 
-    /// The erase unit this part's arrangement gives, and where its second bank
-    /// starts.
+    /// The map this part's arrangement gives, and where its second bank starts.
     ///
     /// Read once per erase because the answer is the part's, not the caller's: a
-    /// description that names an option bit makes the page size depend on what
+    /// description that names an option bit makes the erase unit depend on what
     /// the part reports there, and on the capacity it reports in its size
     /// register. A description that names none keeps the fixed page size this
     /// path was written with.
@@ -962,17 +1260,20 @@ impl<'a> InternalFlash<'a> {
                 ));
             }
             return Ok(EraseLayout {
-                page: self.page_size as u32,
-                bank1_pages: 0,
+                sectors: BankSectors::Uniform {
+                    unit: self.page_size as u32,
+                },
+                bank_bytes: 0,
+                bank_sectors: 0,
                 bank_select: 0,
             });
         };
 
         // Read before the arrangement is decided rather than after: which option
         // bit applies is a question about the part's capacity on the families
-        // that have two, and the page number of the second bank starts at half
-        // of it. One read answers both, and a part that reports no usable
-        // capacity is refused before anything is written.
+        // that have two, and the second bank's numbering starts at half of it.
+        // One read answers both, and a part that reports no usable capacity is
+        // refused before anything is written.
         let capacity_kb = self.read_capacity(geometry.size_reg, geometry.max_capacity_kb)?;
         let two_banks = match geometry.bank_option {
             None => false,
@@ -994,49 +1295,7 @@ impl<'a> InternalFlash<'a> {
                 from_word || forced
             }
         };
-        let page = if two_banks {
-            geometry.page_dual
-        } else {
-            geometry.page_single
-        };
-        if page == 0 {
-            return Err(SwdError::new(
-                "erase",
-                "a page size of zero cannot describe a page".to_string(),
-            ));
-        }
-        if !two_banks {
-            return Ok(EraseLayout {
-                page,
-                bank1_pages: 0,
-                bank_select: 0,
-            });
-        }
-
-        // The page number restarts in the second bank, so the boundary has to be
-        // known before the first page of that bank is named. It is half the
-        // part's capacity, which was read above.
-        if geometry.bank_select == 0 {
-            return Err(SwdError::new(
-                "erase",
-                "this part reports two banks, and the description names no control bit \
-                 that selects the second one (missing bank_select)"
-                    .to_string(),
-            ));
-        }
-        let pages = capacity_kb.saturating_mul(1024) / page;
-        let bank1_pages = pages / 2;
-        if bank1_pages == 0 {
-            return Err(SwdError::new(
-                "erase",
-                format!("a capacity of {capacity_kb} KiB is less than two pages of {page} bytes"),
-            ));
-        }
-        Ok(EraseLayout {
-            page,
-            bank1_pages,
-            bank_select: geometry.bank_select,
-        })
+        geometry.layout(capacity_kb, two_banks)
     }
 
     /// Read the capacity the part reports, in KiB.
@@ -1113,25 +1372,22 @@ impl<'a> InternalFlash<'a> {
         self.unlocked()?;
         self.clear_flags()?;
         let control = if self.registers.page_in_control {
-            // The page number counts from the part's flash base rather than from
-            // the bottom of the address space, and the second bank's numbering
-            // restarts at its own first page. The bank itself is named by a
-            // control bit of its own: writing the whole-space page number
-            // without that bit erases the same page of the first bank instead,
-            // which is the failure that leaves half an image behind.
-            let offset = address.checked_sub(FLASH_BASE).ok_or_else(|| {
-                SwdError::new(
-                    "erase",
-                    format!("0x{address:08X} is below the flash base 0x{FLASH_BASE:08X}"),
-                )
-            })?;
-            let page = offset / layout.page;
-            let (page, bank) = if layout.bank1_pages != 0 && page >= layout.bank1_pages {
-                (page - layout.bank1_pages, layout.bank_select)
+            // The sector number counts from the part's flash base rather than
+            // from the bottom of the address space, and the second bank's
+            // numbering restarts at its own first sector. The bank itself is
+            // named by a control bit of its own: writing the whole-space number
+            // without that bit erases the same sector of the first bank instead,
+            // which is the failure that leaves half an image behind. Both halves
+            // of the word come from the map this part reports: on a stepped map
+            // the number is the sector's own index, not the address divided by
+            // one size (`stm32f2x.c:630-638`).
+            let sector = layout.sector_at(flash_offset(address)?)?;
+            let bank = if sector.second_bank {
+                layout.bank_select
             } else {
-                (page, 0)
+                0
             };
-            self.registers.page_erase | (page << CONTROL_PAGE_SHIFT) | bank
+            self.registers.page_erase | (sector.number << CONTROL_PAGE_SHIFT) | bank
         } else {
             self.registers.page_erase
         };
@@ -1366,22 +1622,24 @@ impl<'a> InternalFlash<'a> {
         Ok(())
     }
 
-    /// Erase every page covered by a run of bytes, reporting progress.
+    /// Erase every erase unit covered by a run of bytes, reporting progress.
     pub fn erase_range(
         &mut self,
         address: u32,
         length: usize,
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<(), SwdError> {
-        // The step is the part's erase unit, which the arrangement decides: a
-        // two-bank part erases in half the bytes, so stepping by the caller's
-        // number would leave a page between two erased ones.
-        let page_size = self.erase_layout()?.page as usize;
+        // The step is the erase unit the run is in, which the arrangement
+        // decides twice over: a two-bank part erases in half the bytes, and a
+        // stepped part's sectors are not one size, so stepping by a single
+        // number would erase one sector twice and leave the next one behind.
+        let layout = self.erase_layout()?;
         let mut offset = 0usize;
         while offset < length {
             let current = address + offset as u32;
+            let step = layout.step_from(current)?;
             self.erase_page(current)?;
-            offset += page_size - (current as usize % page_size);
+            offset += step;
             progress(offset.min(length), length);
         }
         Ok(())
@@ -1949,12 +2207,67 @@ pub(crate) mod tests {
             bank_select: 0x0000_0800,
             size_reg: SIZE_REG,
             max_capacity_kb: 2048,
+            sector_map: SectorMap::Uniform,
         }
+    }
+
+    /// Where a part with the stepped map reports its capacity, in KiB.
+    ///
+    /// The register the family table names for the F42x/43x and F469/479 parts,
+    /// as the entry in `swd.toml` carries it (`stm32f2x.c:984`).
+    const STEPPED_SIZE_REG: u32 = 0x1FFF_7A22;
+    /// Where that part's option word is read (`stm32f2x.c:134`, `:1142`).
+    const STEPPED_OPTR: u32 = 0x4002_3C14;
+
+    /// The family entry the table writes for the parts whose sectors step.
+    ///
+    /// The map numbers are the ones `swd.toml` carries for `stm32_419`: 16 KiB
+    /// smallest sector, 2048 KiB largest part, OPTCR bit 30 selecting the
+    /// arrangement, two banks above 1024 KiB, and the second bank named by
+    /// control bit 7 (`stm32f2x.c:166`, `:1147`, `:633`, `:149`). The SR masks
+    /// are the ones this module's wait path understands rather than the family's
+    /// own, for the same reason the `l4_registers` helper uses them: the test
+    /// asks about the sector map, and this block reports its completion at
+    /// bit 5.
+    fn stepped_family() -> FlashFamily {
+        FlashFamily::from_numbers(
+            Some(1),
+            Some(0x4002_3C00),
+            Some(2),
+            Some(0x0000_0000),
+            Some(0x0000_0002),
+            Some(0x0000_0002),
+        )
+        .expect("the F2 block")
+        .with_banks(FamilyBanks {
+            page_single: 16_384,
+            page_dual: 16_384,
+            size_reg: STEPPED_SIZE_REG,
+            max_capacity_kb: 2048,
+            option: Some(BankOption {
+                register: STEPPED_OPTR,
+                dual_bit: 30,
+                small_bit: 0,
+                dual_bit_clear: false,
+                dual_above_kb: 1024,
+            }),
+            bank_select: 0x0000_0080,
+            sector_uniform: false,
+        })
+        .expect("the entry is complete")
     }
 
     /// Key the part's reported capacity into the fake's memory, in KiB.
     fn report_capacity(port: &FakePort, kb: u16) {
         port.set_word(SIZE_REG & !3, u32::from(kb));
+    }
+
+    /// Key the capacity of a part whose size register is the stepped one.
+    ///
+    /// That register is the top halfword of a word, so the capacity sits in the
+    /// top half of what this transport reads.
+    fn report_stepped_capacity(port: &FakePort, kb: u16) {
+        port.set_word(STEPPED_SIZE_REG & !3, u32::from(kb) << 16);
     }
 
     /// The control values an erase wrote, in order.
@@ -2260,40 +2573,204 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_family_whose_sector_map_is_not_one_page_size_is_refused_by_name() {
-        // The stepped map families number sectors 4 by 16 KiB, 1 by 64 KiB and
-        // the rest by 128 KiB or more, so dividing the address by one page size
-        // names sectors the controller does not have. The erase is refused rather
-        // than run against a page number this path cannot compute.
-        let family = FlashFamily::from_numbers(
-            Some(1),
-            Some(0x4002_3C00),
-            Some(2),
-            Some(0),
-            Some(0xF2),
-            Some(2),
-        )
-        .expect("family")
-        .with_banks(FamilyBanks {
-            page_single: 16_384,
-            page_dual: 16_384,
-            size_reg: 0x1FFF_7A22,
-            max_capacity_kb: 2048,
-            option: Some(BankOption {
-                register: 0x4002_3C14,
-                dual_bit: 30,
-                small_bit: 0,
-                dual_bit_clear: false,
-                dual_above_kb: 1024,
-            }),
-            bank_select: 0x0000_0080,
-            sector_uniform: false,
-        })
-        .expect("family");
-        let error = family
+    fn a_stepped_part_counts_its_sectors_by_the_rule_its_map_follows() {
+        // The 2 MiB part is two banks of 4 × 16, 1 × 64 and 7 × 128 KiB; the
+        // 1 MiB part is two banks of 4 × 16, 1 × 64 and 3 × 128 KiB. One rule,
+        // two capacities, so the count and the boundary both move
+        // (stm32f2x.c:899-906, :920-932, :1201-1203).
+        let family = stepped_family();
+        let geometry = family
             .erase_geometry()
-            .expect_err("a stepped sector map must be refused");
-        assert!(error.detail.contains("sector_map"), "{error}");
+            .expect("the family describes its map")
+            .expect("the family names an option bit");
+        assert_eq!(geometry.sector_map, SectorMap::Stepped);
+
+        let largest = geometry.sectors(2048, true).expect("the map");
+        assert_eq!(largest.len(), 24, "{largest:?}");
+        assert_eq!(
+            largest[0],
+            Sector {
+                address: 0x0800_0000,
+                size: 16 * 1024,
+                number: 0,
+                second_bank: false
+            }
+        );
+        assert_eq!(
+            largest[4],
+            Sector {
+                address: 0x0801_0000,
+                size: 64 * 1024,
+                number: 4,
+                second_bank: false
+            }
+        );
+        assert_eq!(
+            largest[5],
+            Sector {
+                address: 0x0802_0000,
+                size: 128 * 1024,
+                number: 5,
+                second_bank: false
+            }
+        );
+        assert_eq!(
+            largest[11],
+            Sector {
+                address: 0x080E_0000,
+                size: 128 * 1024,
+                number: 11,
+                second_bank: false
+            }
+        );
+        assert_eq!(
+            largest[12],
+            Sector {
+                address: 0x0810_0000,
+                size: 16 * 1024,
+                number: 0,
+                second_bank: true
+            }
+        );
+
+        let smaller = geometry.sectors(1024, true).expect("the map");
+        assert_eq!(smaller.len(), 16, "{smaller:?}");
+        assert_eq!(
+            smaller[7],
+            Sector {
+                address: 0x0806_0000,
+                size: 128 * 1024,
+                number: 7,
+                second_bank: false
+            }
+        );
+        assert_eq!(
+            smaller[8],
+            Sector {
+                address: 0x0808_0000,
+                size: 16 * 1024,
+                number: 0,
+                second_bank: true
+            }
+        );
+        assert_eq!(
+            smaller[12],
+            Sector {
+                address: 0x0809_0000,
+                size: 64 * 1024,
+                number: 4,
+                second_bank: true
+            }
+        );
+        // The same index is a different sector on the two parts, which is why the
+        // map has to be built from the capacity the part reports.
+        assert_ne!(smaller[12].address, largest[12].address);
+    }
+
+    #[test]
+    fn a_stepped_part_numbers_the_second_bank_from_its_own_first_sector() {
+        // 2 MiB is two banks whatever the option word says (stm32f2x.c:1147), so
+        // the capacity alone puts the boundary at 1 MiB. Sector 5 of the first
+        // bank starts at 128 KiB, and the second bank's first sector is number 0
+        // with the bank bit: the number is the map's own index, while the
+        // address divided by 16 KiB would name 8 there (stm32f2x.c:630-638).
+        let family = stepped_family();
+        let registers = family.registers();
+        let geometry = family
+            .erase_geometry()
+            .expect("the family describes its map")
+            .expect("the family names an option bit");
+
+        for (address, expected) in [
+            (0x0800_0000u32, 0x0000_0002u32),
+            (0x0802_0000, 0x0000_0002 | (5 << 3)),
+            (0x0810_0000, 0x0000_0002 | 0x0000_0080),
+            (0x0812_0000, 0x0000_0002 | (5 << 3) | 0x0000_0080),
+        ] {
+            let port = FakePort::default();
+            report_stepped_capacity(&port, 2048);
+            let (outcome, writes) = port.run_with(registers, 16 * 1024, |flash| {
+                flash.set_erase_geometry(Some(geometry));
+                flash.erase_page(address)
+            });
+            assert!(outcome.is_ok(), "0x{address:08X}: {outcome:?}");
+            assert_eq!(
+                control_writes(&writes, registers.control)[0],
+                expected,
+                "0x{address:08X}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stepped_range_selects_each_sector_it_touches_once() {
+        // 160 KiB from the bottom covers the four 16 KiB sectors, the 64 KiB one
+        // and the first 32 KiB of the 128 KiB one: six sectors numbered 0 to 5
+        // by the map rather than by a fixed page size.
+        let family = stepped_family();
+        let registers = family.registers();
+        let geometry = family
+            .erase_geometry()
+            .expect("the family describes its map")
+            .expect("the family names an option bit");
+        let options = [
+            2,
+            2 | (1 << 3),
+            2 | (2 << 3),
+            2 | (3 << 3),
+            2 | (4 << 3),
+            2 | (5 << 3),
+        ];
+
+        let port = FakePort::default();
+        report_stepped_capacity(&port, 2048);
+        let (outcome, writes) = port.run_with(registers, 16 * 1024, |flash| {
+            flash.set_erase_geometry(Some(geometry));
+            flash.erase_range(0x0800_0000, 160 * 1024, &mut |_, _| {})
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let control = control_writes(&writes, registers.control);
+        let selects: Vec<u32> = control
+            .iter()
+            .copied()
+            .filter(|value| *value != 0 && value & (1 << 16) == 0)
+            .collect();
+        assert_eq!(selects, options, "{selects:X?}");
+        // The shape of each erase is the one this path has always written: the
+        // sector select, the same word with the start bit, then the register
+        // cleared. Only the number in the first word comes from the map.
+        assert_eq!(control.len(), 3 * options.len(), "{control:X?}");
+        assert_eq!(
+            &control[..3],
+            &[0x0000_0002, 0x0001_0002, 0x0000_0000],
+            "{control:X?}"
+        );
+
+        // A run that starts inside the last sector of the first bank and crosses
+        // the boundary: the next select names the second bank and restarts at its
+        // first sector.
+        let port = FakePort::default();
+        report_stepped_capacity(&port, 2048);
+        let (outcome, writes) = port.run_with(registers, 16 * 1024, |flash| {
+            flash.set_erase_geometry(Some(geometry));
+            flash.erase_range(0x080F_0000, 0x2_0000, &mut |_, _| {})
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let selects: Vec<u32> = control_writes(&writes, registers.control)
+            .into_iter()
+            .filter(|value| *value != 0 && value & (1 << 16) == 0)
+            .collect();
+        assert_eq!(
+            selects,
+            vec![
+                0x0000_0002 | (11 << 3),
+                0x0000_0002 | 0x0000_0080,
+                0x0000_0002 | (1 << 3) | 0x0000_0080,
+                0x0000_0002 | (2 << 3) | 0x0000_0080,
+                0x0000_0002 | (3 << 3) | 0x0000_0080,
+            ],
+            "{selects:X?}"
+        );
     }
 }
 
