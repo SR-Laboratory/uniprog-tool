@@ -590,6 +590,67 @@ fn decode_page_size(op: &Value) -> Result<usize, String> {
     Ok(page_size)
 }
 
+/// The optional family description an internal-flash operation carries.
+///
+/// The sidecar keeps no family table: the layer that read the library sends the
+/// numbers the erase and program paths act on. The field is optional so an
+/// operation that names no family keeps the register block this sidecar has
+/// always built. When the object is present every number is required — a zero
+/// or absent one is named in the error rather than replaced with the default
+/// family's value, because a controller driven through another family's masks
+/// erases the wrong pages.
+///
+/// The object:
+///
+/// ```json
+/// "family": {
+///   "controller": 0,
+///   "regs_base": 1073872896,
+///   "block": 2,
+///   "sr_bsy_mask": 1,
+///   "sr_error_mask": 20,
+///   "cr_page_erase": 2
+/// }
+/// ```
+///
+/// `controller` is the code the library writes into its family table (0 F1,
+/// 1 F2, 2 Lx, 3 L4, 4 H7). `block` is the programming width in bytes, and the
+/// three masks are the status bits that report work and failure and the control
+/// bits that select a page erase.
+fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFamily>, String> {
+    let Some(value) = op.get("family") else {
+        return Ok(None);
+    };
+    // A serialiser that renders an absent optional field as null still means
+    // "no family", which is what an operation without the field has.
+    if value.is_null() {
+        return Ok(None);
+    }
+    if !value.is_object() {
+        return Err("family must be an object".to_string());
+    }
+    let number = |name: &str| {
+        value
+            .get(name)
+            .and_then(Value::as_u64)
+            .and_then(|number| u32::try_from(number).ok())
+    };
+    let controller = value
+        .get("controller")
+        .and_then(Value::as_u64)
+        .and_then(|code| u8::try_from(code).ok());
+    upt_devices::stm32_flash::FlashFamily::from_numbers(
+        controller,
+        number("regs_base"),
+        number("block"),
+        number("sr_bsy_mask"),
+        number("sr_error_mask"),
+        number("cr_page_erase"),
+    )
+    .map(Some)
+    .map_err(|error| error.to_string())
+}
+
 fn handle_swd_read_word(
     id: u64,
     op: &Value,
@@ -755,13 +816,17 @@ fn handle_swd_erase_internal(
         Ok(page_size) => page_size,
         Err(message) => return error_response(id, INVALID_PARAMS, message),
     };
+    let family = match decode_family(op) {
+        Ok(family) => family,
+        Err(message) => return error_response(id, INVALID_PARAMS, message),
+    };
+    let registers = match family {
+        Some(family) => family.registers(),
+        None => upt_devices::stm32_flash::FlashRegisters::f1(),
+    };
 
     let mut port = ProgrammerPort { adapter, shape };
-    let mut flash = upt_devices::stm32_flash::InternalFlash::new(
-        &mut port,
-        upt_devices::stm32_flash::FlashRegisters::f1(),
-        page_size,
-    );
+    let mut flash = upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
     match flash.erase_range(address, length, &mut |_, _| {}) {
         Ok(()) => success_response(id, json!({ "erased": length })),
         Err(error) => swd_error(id, "erase", error),
@@ -792,6 +857,17 @@ fn handle_swd_program_internal(
         Ok(page_size) => page_size,
         Err(message) => return error_response(id, INVALID_PARAMS, message),
     };
+    let family = match decode_family(op) {
+        Ok(family) => family,
+        Err(message) => return error_response(id, INVALID_PARAMS, message),
+    };
+    let registers = match family {
+        Some(family) => family.registers(),
+        None => upt_devices::stm32_flash::FlashRegisters::f1(),
+    };
+    // A description that names a family also names the width one programming
+    // step takes; the default is the halfword this sidecar has always used.
+    let program_width = family.map_or(2, |family| family.block as usize);
 
     let mut port = ProgrammerPort { adapter, shape };
 
@@ -801,11 +877,9 @@ fn handle_swd_program_internal(
     }
 
     let outcome = {
-        let mut flash = upt_devices::stm32_flash::InternalFlash::new(
-            &mut port,
-            upt_devices::stm32_flash::FlashRegisters::f1(),
-            page_size,
-        );
+        let mut flash =
+            upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
+        flash.set_program_width(program_width);
         flash.program_via_core(address, &bytes, &mut |_, _| {})
     };
 
@@ -1220,6 +1294,68 @@ mod tests {
         // Absent means the documented default; anything else is taken as given.
         assert_eq!(decode_page_size(&json!({})), Ok(1024));
         assert_eq!(decode_page_size(&json!({ "page_size": 4096 })), Ok(4096));
+    }
+
+    #[test]
+    fn an_operation_without_a_family_names_none() {
+        assert!(decode_family(&json!({ "op": "swd_erase_internal" }))
+            .expect("the field is optional")
+            .is_none());
+        // A serialiser that writes the absent field as null means the same.
+        assert!(decode_family(&json!({ "family": null }))
+            .expect("null is absent")
+            .is_none());
+        // Anything that is not an object cannot be a description.
+        assert!(decode_family(&json!({ "family": 7 })).is_err());
+    }
+
+    #[test]
+    fn a_family_with_a_zero_or_missing_number_is_refused_by_name() {
+        let zero_mask = json!({
+            "family": {
+                "controller": 0,
+                "regs_base": 0x4002_2000,
+                "block": 2,
+                "sr_bsy_mask": 1,
+                "sr_error_mask": 0,
+                "cr_page_erase": 2
+            }
+        });
+        let message = decode_family(&zero_mask).expect_err("a zero mask must be refused");
+        assert!(message.contains("sr_error_mask"), "{message}");
+
+        let missing = json!({
+            "family": {
+                "controller": 0,
+                "regs_base": 0x4002_2000,
+                "block": 2,
+                "sr_bsy_mask": 1,
+                "cr_page_erase": 2
+            }
+        });
+        let message = decode_family(&missing).expect_err("a missing mask must be refused");
+        assert!(message.contains("sr_error_mask"), "{message}");
+    }
+
+    #[test]
+    fn a_complete_family_reaches_the_register_description() {
+        let op = json!({
+            "family": {
+                "controller": 0,
+                "regs_base": 0x4002_2000,
+                "block": 2,
+                "sr_bsy_mask": 1,
+                "sr_error_mask": 0x14,
+                "cr_page_erase": 4
+            }
+        });
+        let family = decode_family(&op)
+            .expect("a complete description decodes")
+            .expect("the field is present");
+        let registers = family.registers();
+        assert_eq!(registers.control, 0x4002_2010);
+        assert_eq!(registers.error_mask, 0x14);
+        assert_eq!(registers.page_erase, 4);
     }
 
     #[test]

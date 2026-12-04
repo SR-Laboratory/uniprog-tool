@@ -112,6 +112,44 @@ impl SwdPortShape {
     }
 }
 
+/// One family's flash controller description, as an internal-flash operation
+/// carries it.
+///
+/// The sidecar keeps no family table of its own: the layer that read the
+/// library sends every number the erase and program paths act on. The numbers
+/// are the ones the library holds for the family — the controller code, the
+/// register base, the programming width and the three masks — so a description
+/// that is incomplete is refused by the sidecar rather than filled in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlashFamily {
+    /// Controller code: 0 F1, 1 F2, 2 Lx, 3 L4, 4 H7.
+    pub controller: u8,
+    /// Base of the flash register block.
+    pub regs_base: u32,
+    /// Bytes written per programming step.
+    pub block: u32,
+    /// Status bits that are set while the controller is working.
+    pub sr_bsy_mask: u32,
+    /// Status bits that mean an operation failed.
+    pub sr_error_mask: u32,
+    /// Control bits that select a page or sector erase.
+    pub cr_page_erase: u32,
+}
+
+impl FlashFamily {
+    /// The object sent inside an operation.
+    fn to_op(self) -> Value {
+        json!({
+            "controller": self.controller,
+            "regs_base": self.regs_base,
+            "block": self.block,
+            "sr_bsy_mask": self.sr_bsy_mask,
+            "sr_error_mask": self.sr_error_mask,
+            "cr_page_erase": self.cr_page_erase,
+        })
+    }
+}
+
 /// A device reported by a sidecar `probe`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidecarDevice {
@@ -329,39 +367,53 @@ impl SidecarClient {
     }
 
     /// Erase pages of an internal flash.
+    ///
+    /// When `family` is given, the operation carries that family's controller,
+    /// register base, programming width and masks, and the sidecar builds its
+    /// register block from those numbers. Without it the sidecar keeps the
+    /// default block it has always used.
     pub fn swd_erase_internal(
         &mut self,
         session_id: &str,
         address: u32,
         length: usize,
         page_size: usize,
+        family: Option<&FlashFamily>,
     ) -> Result<usize, String> {
-        let op = json!({
+        let mut op = json!({
             "op": "swd_erase_internal",
             "address": address,
             "length": length,
             "page_size": page_size,
         });
+        if let Some(family) = family {
+            op["family"] = family.to_op();
+        }
         let result = self.execute(session_id, &op)?;
         Ok(result.get("erased").and_then(Value::as_u64).unwrap_or(0) as usize)
     }
 
     /// Program an internal flash, with the part doing the writing.
     ///
-    /// Returns the number of bytes written.
+    /// Returns the number of bytes written. `family` travels the same way it
+    /// does for an erase; without it the sidecar uses its default description.
     pub fn swd_program_internal(
         &mut self,
         session_id: &str,
         address: u32,
         data: &[u8],
         page_size: usize,
+        family: Option<&FlashFamily>,
     ) -> Result<usize, String> {
-        let op = json!({
+        let mut op = json!({
             "op": "swd_program_internal",
             "address": address,
             "data_b64": STANDARD.encode(data),
             "page_size": page_size,
         });
+        if let Some(family) = family {
+            op["family"] = family.to_op();
+        }
         let result = self.execute(session_id, &op)?;
         Ok(result.get("written").and_then(Value::as_u64).unwrap_or(0) as usize)
     }
@@ -754,6 +806,81 @@ mod tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].id, "mock-0");
         client.open("mock-0").expect("open should succeed")
+    }
+
+    /// A transport that records what the client sends and answers with one
+    /// canned response.
+    struct RecordingTransport {
+        sent: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        reply: Value,
+    }
+
+    impl SidecarTransport for RecordingTransport {
+        fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+            let request: Value = serde_json::from_slice(bytes)
+                .map_err(|error| format!("invalid request payload: {error}"))?;
+            self.sent
+                .lock()
+                .map_err(|_| "recording lock poisoned".to_string())?
+                .push(request);
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Vec<u8>, String> {
+            serde_json::to_vec(&self.reply)
+                .map_err(|error| format!("failed to encode the canned reply: {error}"))
+        }
+    }
+
+    #[test]
+    fn an_internal_erase_carries_the_family_description_it_is_given() {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let transport = RecordingTransport {
+            sent: std::sync::Arc::clone(&sent),
+            reply: json!({ "id": 1, "result": { "erased": 1024 } }),
+        };
+        let mut client = SidecarClient::new(Box::new(transport));
+        let family = FlashFamily {
+            controller: 0,
+            regs_base: 0x4002_2000,
+            block: 2,
+            sr_bsy_mask: 1,
+            sr_error_mask: 0x14,
+            cr_page_erase: 4,
+        };
+
+        client
+            .swd_erase_internal("sess-1", 0x0800_0000, 1024, 1024, Some(&family))
+            .expect("the erase should be accepted");
+
+        let requests = sent.lock().expect("the recording lock");
+        let op = &requests[0]["params"]["op"];
+        assert_eq!(op["family"]["controller"], 0);
+        assert_eq!(op["family"]["regs_base"], 0x4002_2000u64);
+        assert_eq!(op["family"]["sr_bsy_mask"], 1);
+        assert_eq!(op["family"]["sr_error_mask"], 0x14);
+        assert_eq!(op["family"]["cr_page_erase"], 4);
+    }
+
+    #[test]
+    fn an_internal_erase_without_a_family_sends_no_object() {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let transport = RecordingTransport {
+            sent: std::sync::Arc::clone(&sent),
+            reply: json!({ "id": 1, "result": { "erased": 1024 } }),
+        };
+        let mut client = SidecarClient::new(Box::new(transport));
+
+        client
+            .swd_erase_internal("sess-1", 0x0800_0000, 1024, 1024, None)
+            .expect("the erase should be accepted");
+
+        let requests = sent.lock().expect("the recording lock");
+        assert!(
+            requests[0]["params"]["op"].get("family").is_none(),
+            "an operation without a family must not send one: {}",
+            requests[0]
+        );
     }
 
     #[test]

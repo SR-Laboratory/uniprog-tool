@@ -55,10 +55,27 @@ pub struct FlashRegisters {
     /// Bit that starts an erase. Not the same on every controller: 6 on the older
     /// ones and 16 on the F2/F4/F7 block, so it travels with the registers.
     pub start_bit: u32,
+    /// Status bits that are set while the controller is working.
+    ///
+    /// Zero for a description that carries no busy signal; the wait then watches
+    /// the end-of-operation bit only, which is what [`FlashRegisters::f1`] does.
+    /// A family description fills this in, because the bit that reports
+    /// completion is not at the same position on every controller.
+    pub busy_mask: u32,
+    /// Status bits that mean the last operation failed.
+    pub error_mask: u32,
+    /// Control bits that select a page or sector erase.
+    pub page_erase: u32,
 }
 
 impl FlashRegisters {
     /// The layout used by the F1 family, checked against the reference manual.
+    ///
+    /// The masks are the constants this driver has always used: the
+    /// end-of-operation bit reports completion, and no busy mask is carried
+    /// because the poll below reads that bit instead. An operation that names
+    /// no family therefore behaves exactly as it did before family data could
+    /// travel with one.
     pub const fn f1() -> Self {
         Self {
             key: 0x4002_2004,
@@ -70,6 +87,9 @@ impl FlashRegisters {
             // register.
             page_in_control: false,
             start_bit: CONTROL_START,
+            busy_mask: 0,
+            error_mask: STATUS_ERRORS,
+            page_erase: CONTROL_PAGE_ERASE,
         }
     }
 }
@@ -210,6 +230,23 @@ impl Stm32Controller {
     pub const fn encodes_control_per_part(self) -> bool {
         matches!(self, Self::H7)
     }
+
+    /// The controller a family's numeric code names.
+    ///
+    /// The codes are what the library writes into its family table: the order
+    /// the variants are declared in above. A code outside that range is not a
+    /// layout this driver can build, so it is refused rather than mapped to a
+    /// neighbour.
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::F1),
+            1 => Some(Self::F2),
+            2 => Some(Self::Lx),
+            3 => Some(Self::L4),
+            4 => Some(Self::H7),
+            _ => None,
+        }
+    }
 }
 
 /// One family's flash parameters, all of them carried by data.
@@ -272,17 +309,7 @@ impl FlashRegisters {
     /// status flags out of the control register and starts an erase of whatever
     /// the address happened to be.
     pub const fn from_family(params: &FamilyParams) -> Self {
-        let (status, control, address) = match params.controller {
-            Stm32Controller::F1
-            | Stm32Controller::F2
-            | Stm32Controller::Lx
-            | Stm32Controller::L4 => (
-                params.regs_base + 0x0C,
-                params.regs_base + 0x10,
-                Some(params.regs_base + 0x14),
-            ),
-            Stm32Controller::H7 => (params.regs_base + 0x10, params.regs_base + 0x0C, None),
-        };
+        let (status, control, address) = Self::layout(params.controller, params.regs_base);
         Self {
             key: params.regs_base + 0x04,
             status,
@@ -291,7 +318,60 @@ impl FlashRegisters {
             second_control: None,
             page_in_control: params.controller.page_in_control(),
             start_bit: params.controller.start_bit(),
+            // These parameters do not carry masks; a family that travels with
+            // its numbers uses `from_numbers` instead.
+            busy_mask: 0,
+            error_mask: STATUS_ERRORS,
+            page_erase: CONTROL_PAGE_ERASE,
         }
+    }
+
+    /// Build a register description and masks from a family's own numbers.
+    ///
+    /// The addresses follow the controller, because the register order differs
+    /// between them. The masks are what that controller reports and starts an
+    /// operation with, so they travel with the family rather than being shared
+    /// between the families that happen to use the same layout.
+    pub const fn from_numbers(
+        controller: Stm32Controller,
+        regs_base: u32,
+        busy_mask: u32,
+        error_mask: u32,
+        page_erase: u32,
+    ) -> Self {
+        let (status, control, address) = Self::layout(controller, regs_base);
+        Self {
+            key: regs_base + 0x04,
+            status,
+            control,
+            address,
+            second_control: None,
+            page_in_control: controller.page_in_control(),
+            start_bit: controller.start_bit(),
+            busy_mask,
+            error_mask,
+            page_erase,
+        }
+    }
+
+    /// Where the three registers that differ between controllers sit.
+    const fn layout(controller: Stm32Controller, regs_base: u32) -> (u32, u32, Option<u32>) {
+        match controller {
+            Stm32Controller::F1
+            | Stm32Controller::F2
+            | Stm32Controller::Lx
+            | Stm32Controller::L4 => (regs_base + 0x0C, regs_base + 0x10, Some(regs_base + 0x14)),
+            Stm32Controller::H7 => (regs_base + 0x10, regs_base + 0x0C, None),
+        }
+    }
+
+    /// The status bits a write acknowledges.
+    ///
+    /// The completion flag plus this description's error flags: the default
+    /// layout yields [`STATUS_CLEAR`], and a family yields its own error bits so
+    /// a flag it does not report is not written back to it.
+    pub const fn status_clear(&self) -> u32 {
+        STATUS_END_OF_OPERATION | self.error_mask
     }
 
     /// The address register of a layout that has one.
@@ -309,6 +389,76 @@ impl FlashRegisters {
                     .to_string(),
             )
         })
+    }
+}
+
+/// A family's flash controller as a caller describes it on an operation.
+///
+/// Unlike [`FamilyParams`], which is the shape the library's table is read
+/// into, this is exactly what the erase and program paths act on: the layout
+/// selector, the register base, the programming width, and the masks that say
+/// how the controller reports and starts an operation. The sidecar keeps no
+/// family table, so these numbers travel with the operation that uses them.
+#[derive(Debug, Clone, Copy)]
+pub struct FlashFamily {
+    /// Which controller the family carries.
+    pub controller: Stm32Controller,
+    /// Base of the flash register block.
+    pub regs_base: u32,
+    /// Bytes written per programming step.
+    pub block: u32,
+    /// Status bits that are set while the controller is working.
+    pub sr_bsy_mask: u32,
+    /// Status bits that mean an operation failed.
+    pub sr_error_mask: u32,
+    /// Control bits that select a page or sector erase.
+    pub cr_page_erase: u32,
+}
+
+impl FlashFamily {
+    /// Build a description from the numbers a caller sent.
+    ///
+    /// Every number is required. An absent or zero one is named in the error
+    /// rather than replaced with a value from another family: a controller
+    /// driven through a neighbour's masks erases the wrong pages, and one
+    /// driven through a neighbour's completion bit reports success before the
+    /// work has started.
+    pub fn from_numbers(
+        controller: Option<u8>,
+        regs_base: Option<u32>,
+        block: Option<u32>,
+        sr_bsy_mask: Option<u32>,
+        sr_error_mask: Option<u32>,
+        cr_page_erase: Option<u32>,
+    ) -> Result<Self, SwdError> {
+        let named = |field: &'static str| SwdError::new("family", format!("missing {field}"));
+        let required = |field: &'static str, value: Option<u32>| match value {
+            None => Err(named(field)),
+            Some(0) => Err(SwdError::new("family", format!("{field} is zero"))),
+            Some(value) => Ok(value),
+        };
+        let code = controller.ok_or_else(|| named("controller"))?;
+        let controller = Stm32Controller::from_code(code)
+            .ok_or_else(|| SwdError::new("family", format!("unknown controller {code}")))?;
+        Ok(Self {
+            controller,
+            regs_base: required("regs_base", regs_base)?,
+            block: required("block", block)?,
+            sr_bsy_mask: required("sr_bsy_mask", sr_bsy_mask)?,
+            sr_error_mask: required("sr_error_mask", sr_error_mask)?,
+            cr_page_erase: required("cr_page_erase", cr_page_erase)?,
+        })
+    }
+
+    /// The register description and masks these numbers name.
+    pub fn registers(&self) -> FlashRegisters {
+        FlashRegisters::from_numbers(
+            self.controller,
+            self.regs_base,
+            self.sr_bsy_mask,
+            self.sr_error_mask,
+            self.cr_page_erase,
+        )
     }
 }
 
@@ -334,7 +484,10 @@ const STATUS_END_OF_OPERATION: u32 = 1 << 5;
 /// Flags cleared by writing one back.
 ///
 /// The end-of-operation flag is latched too, and leaving it set makes the next
-/// operation look as though it failed.
+/// operation look as though it failed. This is the default layout's clear mask;
+/// an operation that carries a family builds the same value from that family's
+/// error mask, and the tests pin this constant as the default.
+#[allow(dead_code)] // pinned by the tests that check the default clear mask
 const STATUS_CLEAR: u32 = (1 << 5) | (1 << 2) | (1 << 4);
 
 /// Number of times to poll the status register before giving up.
@@ -429,7 +582,8 @@ impl<'a> InternalFlash<'a> {
     /// is [`wait_end`](Self::wait_end)'s job, and an error latched by the previous
     /// operation is reported there rather than here.
     fn clear_flags(&mut self) -> Result<(), SwdError> {
-        self.port.write(self.registers.status, STATUS_CLEAR)
+        let clear = self.registers.status_clear();
+        self.port.write(self.registers.status, clear)
     }
 
     /// Wait until an operation actually completes.
@@ -438,10 +592,17 @@ impl<'a> InternalFlash<'a> {
     /// write lands, so a poll that runs too early sees an idle controller and
     /// returns while the operation is still pending. The end-of-operation flag is
     /// only set when the work is done, so that is what is waited for.
+    ///
+    /// A family that describes a busy mask brings its own completion signal,
+    /// because the end-of-operation bit is not at the same position on every
+    /// controller: the operation is over once the bits it reported have cleared
+    /// again. They have to have been seen first, or the same early poll would
+    /// read an idle register as a finished operation.
     fn wait_end(&mut self) -> Result<(), SwdError> {
+        let mut busy_seen = false;
         for _ in 0..POLL_LIMIT {
             let status = self.port.read(self.registers.status)?;
-            if status & STATUS_ERRORS != 0 {
+            if status & self.registers.error_mask != 0 {
                 return Err(SwdError::new(
                     "flash operation",
                     format!("status 0x{status:08X} reports an error"),
@@ -449,6 +610,13 @@ impl<'a> InternalFlash<'a> {
             }
             if status & STATUS_END_OF_OPERATION != 0 {
                 return Ok(());
+            }
+            if self.registers.busy_mask != 0 {
+                if status & self.registers.busy_mask != 0 {
+                    busy_seen = true;
+                } else if busy_seen {
+                    return Ok(());
+                }
             }
         }
         Err(SwdError::new(
@@ -496,9 +664,9 @@ impl<'a> InternalFlash<'a> {
         self.clear_flags()?;
         let control = if self.registers.page_in_control {
             let page = (address as usize / self.page_size) as u32;
-            CONTROL_PAGE_ERASE | (page << CONTROL_PAGE_SHIFT)
+            self.registers.page_erase | (page << CONTROL_PAGE_SHIFT)
         } else {
-            CONTROL_PAGE_ERASE
+            self.registers.page_erase
         };
         self.port.write(self.registers.control, control)?;
         if let Some(register) = address_register {
@@ -647,7 +815,7 @@ impl<'a> InternalFlash<'a> {
             // lands. Sending these one call at a time is what made a flash write
             // take minutes.
             self.port.write_pairs(&[
-                (self.registers.status, STATUS_CLEAR),
+                (self.registers.status, self.registers.status_clear()),
                 (DCRDR, address + offset as u32),
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_R0)),
                 (DCRDR, value),
@@ -752,6 +920,9 @@ pub(crate) mod tests {
         memory: Rc<RefCell<std::collections::HashMap<u32, u32>>>,
         /// When set, letting the core go does not run the routine.
         core_stuck: Rc<RefCell<bool>>,
+        /// Status values handed out one per read before the fake's own idle and
+        /// error values, so a test can present specific bits to the wait path.
+        status_script: Rc<RefCell<std::collections::VecDeque<u32>>>,
     }
 
     impl FakePort {
@@ -782,6 +953,7 @@ pub(crate) mod tests {
             let initial_sp = Rc::clone(&self.initial_sp);
             let memory = Rc::clone(&self.memory);
             let core_stuck = Rc::clone(&self.core_stuck);
+            let status_script = Rc::clone(&self.status_script);
 
             let mut port = FakeAccess {
                 writes: Rc::clone(&writes),
@@ -793,6 +965,7 @@ pub(crate) mod tests {
                 initial_sp,
                 memory,
                 core_stuck,
+                status_script,
                 pending: 0,
                 arg_address: 0,
                 arg_value: 0,
@@ -818,6 +991,12 @@ pub(crate) mod tests {
         pub(crate) fn reads(&self) -> Vec<u32> {
             self.reads.borrow().clone()
         }
+
+        /// Queue status values for the next reads, one per read, before the
+        /// fake's own busy, error and idle answers.
+        pub(crate) fn script_status(&self, values: &[u32]) {
+            *self.status_script.borrow_mut() = values.iter().copied().collect();
+        }
     }
 
     struct FakeAccess {
@@ -837,12 +1016,16 @@ pub(crate) mod tests {
         /// program counter, so the fake can run what it was handed.
         routine_at: u32,
         registers: FlashRegisters,
+        status_script: Rc<RefCell<std::collections::VecDeque<u32>>>,
     }
 
     impl TargetAccess for FakeAccess {
         fn read(&mut self, address: u32) -> Result<u32, SwdError> {
             self.reads.borrow_mut().push(address);
             if address == self.registers.status {
+                if let Some(status) = self.status_script.borrow_mut().pop_front() {
+                    return Ok(status);
+                }
                 let mut left = self.busy_polls.borrow_mut();
                 if *left > 0 {
                     *left -= 1;
@@ -1131,6 +1314,7 @@ pub(crate) mod tests {
             initial_sp: Rc::clone(&state.initial_sp),
             memory: Rc::clone(&state.memory),
             core_stuck: Rc::clone(&state.core_stuck),
+            status_script: Rc::clone(&state.status_script),
             pending: 0,
             arg_address: 0,
             arg_value: 0,
@@ -1469,6 +1653,172 @@ mod mechanism_tests {
         let error = outcome.expect_err("a word step off a word boundary must be refused");
         assert!(error.detail.contains("not on its boundary"), "{error}");
         assert!(writes.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod family_parameter_tests {
+    use super::tests::FakePort;
+    use super::*;
+
+    /// A complete description for the default layout, with the two masks under
+    /// test.
+    fn description(error_mask: u32, page_erase: u32) -> FlashFamily {
+        FlashFamily::from_numbers(
+            Some(0),
+            Some(0x4002_2000),
+            Some(2),
+            Some(1),
+            Some(error_mask),
+            Some(page_erase),
+        )
+        .expect("a complete description")
+    }
+
+    #[test]
+    fn the_error_mask_decides_which_status_bits_fail_an_operation() {
+        // Bit 4 in the status the fake hands back. One description calls it an
+        // error, so the operation must stop; another does not, so the same value
+        // is passed over for the completion that follows.
+        let port = FakePort::default();
+        port.script_status(&[1 << 4]);
+        let (outcome, _) = port.run_with(
+            description(1 << 4, CONTROL_PAGE_ERASE).registers(),
+            1024,
+            |flash| flash.erase_page(0),
+        );
+        let error = outcome.expect_err("bit 4 is an error under this mask");
+        assert!(error.detail.contains("reports an error"), "{error}");
+
+        let port = FakePort::default();
+        port.script_status(&[1 << 4]);
+        let (outcome, _) = port.run_with(
+            description(1 << 2, CONTROL_PAGE_ERASE).registers(),
+            1024,
+            |flash| flash.erase_page(0),
+        );
+        assert!(
+            outcome.is_ok(),
+            "bit 4 is not an error under the other mask: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn the_page_erase_bits_written_come_from_the_family() {
+        // A select that is not the compiled-in one: the control register has to
+        // receive the family's bits, while the start bit still comes from the
+        // controller.
+        let registers = description(1 << 2, 1 << 2).registers();
+        let port = FakePort::default();
+        let (outcome, writes) = port.run_with(registers, 1024, |flash| flash.erase_page(0x1000));
+        assert!(outcome.is_ok(), "{outcome:?}");
+
+        let written: Vec<u32> = writes
+            .iter()
+            .filter(|(at, _)| *at == registers.control)
+            .map(|(_, value)| *value)
+            .collect();
+        assert_eq!(written[0], 1 << 2, "the select is the family's");
+        assert_eq!(
+            written[1],
+            (1 << 2) | registers.start_bit,
+            "the start bit is the controller's"
+        );
+        assert_ne!(written[0], CONTROL_PAGE_ERASE, "not the compiled-in select");
+        assert_eq!(
+            *written.last().unwrap(),
+            0,
+            "the control register is cleared"
+        );
+    }
+
+    #[test]
+    fn an_operation_without_a_family_keeps_the_pinned_write_log() {
+        // The same log the halfword test pins. An operation that names no family
+        // keeps the default description, so it has to produce byte for byte the
+        // same traffic as before the optional description existed.
+        let port = FakePort::default();
+        let (outcome, writes) = port.run(|flash| {
+            flash.program_via_core(0x0800_0000, &[0x11, 0x22, 0x33, 0x44], &mut |_, _| {})
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+
+        let registers = FlashRegisters::f1();
+        let mut expected = vec![
+            (ROUTINE_WITHOUT_VECTORS, ROUTINE_HALFWORD),
+            (registers.control, CONTROL_PROGRAM),
+        ];
+        for (at, value) in [
+            (0x0800_0000u32, 0x0000_2211u32),
+            (0x0800_0002u32, 0x0000_4433u32),
+        ] {
+            expected.extend([
+                (registers.status, STATUS_CLEAR),
+                (DCRDR, at),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_R0)),
+                (DCRDR, value),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_R1)),
+                (DCRDR, ROUTINE_WITHOUT_VECTORS),
+                (DCRSR, DCRSR_WRITE | u32::from(CORE_PC)),
+                (DHCSR, DHCSR_KEY | DHCSR_ENABLE),
+            ]);
+        }
+        expected.push((registers.control, 0));
+        assert_eq!(writes, expected);
+    }
+
+    #[test]
+    fn a_family_with_a_zero_or_missing_mask_is_refused_by_name() {
+        let error = FlashFamily::from_numbers(
+            Some(0),
+            Some(0x4002_2000),
+            Some(2),
+            Some(1),
+            Some(0),
+            Some(2),
+        )
+        .expect_err("a zero error mask is not a description");
+        assert!(error.detail.contains("sr_error_mask"), "{error}");
+
+        let error =
+            FlashFamily::from_numbers(Some(0), Some(0x4002_2000), Some(2), Some(1), None, Some(2))
+                .expect_err("a missing error mask is not a description");
+        assert!(error.detail.contains("sr_error_mask"), "{error}");
+
+        let error = FlashFamily::from_numbers(
+            Some(0),
+            Some(0x4002_2000),
+            Some(2),
+            Some(1),
+            Some(2),
+            Some(0),
+        )
+        .expect_err("a zero page erase mask is not a description");
+        assert!(error.detail.contains("cr_page_erase"), "{error}");
+
+        let error = FlashFamily::from_numbers(
+            Some(0xff),
+            Some(0x4002_2000),
+            Some(2),
+            Some(1),
+            Some(2),
+            Some(2),
+        )
+        .expect_err("an unknown controller is not a layout");
+        assert!(error.detail.contains("controller"), "{error}");
+    }
+
+    #[test]
+    fn a_complete_family_places_the_registers_and_keeps_its_masks() {
+        let registers = description(0x14, 0x4).registers();
+        assert_eq!(registers.key, 0x4002_2004);
+        assert_eq!(registers.status, 0x4002_200C);
+        assert_eq!(registers.control, 0x4002_2010);
+        assert_eq!(registers.address, Some(0x4002_2014));
+        assert_eq!(registers.busy_mask, 1);
+        assert_eq!(registers.error_mask, 0x14);
+        assert_eq!(registers.page_erase, 0x4);
+        assert_eq!(registers.start_bit, CONTROL_START);
     }
 }
 

@@ -1606,10 +1606,11 @@ fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> Fla
     // to the one block that has, which is how a write lands in the wrong
     // registers.
     if let Some(record) = description {
-        // A complete description is not enough on its own: the driver still builds
-        // its register block for one controller, so a family that describes itself
-        // completely would be programmed through that block. Only that controller
-        // is let through until the description reaches the registers too.
+        // A complete description is not enough on its own: the erase and
+        // program sequence this driver runs is the one written for the F1
+        // controller. The register block now follows the description, but the
+        // mechanism of the other controllers has not been exercised, so only
+        // that controller is let through.
         let implemented = record.controller == 0;
         return if record.is_complete() && implemented {
             FlashRoute::Internal
@@ -1617,10 +1618,9 @@ fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> Fla
             FlashRoute::ExternalParked
         };
     }
-    // Only the F1 controller's register block has been described. This is what
-    // keeps every other family from being programmed through it: a part whose
-    // family is unknown or not yet described is refused rather than written to
-    // the wrong registers.
+    // Without a description the sidecar can only build its default block, so a
+    // part whose family is unknown or not yet described is refused rather than
+    // written to registers nobody checked against it.
     if family.starts_with("STM32F1") {
         return FlashRoute::Internal;
     }
@@ -1628,6 +1628,35 @@ fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> Fla
     // part, and the controller layouts of the other internal-flash families have
     // been described. Both of those are separate pieces of work.
     FlashRoute::ExternalParked
+}
+
+/// The route an operation takes and the family description that travels with
+/// it.
+///
+/// The description is looked up once, here, so the erase and program requests
+/// that follow carry the same numbers. It stays `None` for a part the library
+/// does not describe, which keeps those requests on the sidecar's default
+/// register block.
+struct FlashPlan {
+    route: FlashRoute,
+    family: Option<chiplib::FamilyRecord>,
+}
+
+/// The description an internal-flash operation carries to the sidecar.
+///
+/// The sidecar keeps no family table, so every number the erase and program
+/// paths act on travels with the operation: the controller that selects the
+/// register layout, the base those registers sit above, the programming width,
+/// and the masks that report work and failure and select a page erase.
+fn sidecar_family(record: &chiplib::FamilyRecord) -> upt_hal::FlashFamily {
+    upt_hal::FlashFamily {
+        controller: record.controller,
+        regs_base: record.regs_base,
+        block: u32::from(record.block),
+        sr_bsy_mask: record.sr_bsy_mask,
+        sr_error_mask: record.sr_error_mask,
+        cr_page_erase: record.cr_page_erase,
+    }
 }
 
 /// Which route to program a part through, decided by what it answers with.
@@ -1640,6 +1669,10 @@ fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> Fla
 /// nothing keeps the caller's series, which `flash_route` then treats as not
 /// described yet rather than as a licence to use the one block that is.
 ///
+/// The description that was found comes back with the route: the operation that
+/// follows carries the family's own numbers, so the sidecar does not have to
+/// keep a table of its own or fall back to one family's block.
+///
 /// The identification read drives the sidecar through `router`, so this has to
 /// be reachable while no other borrow of `router` is alive.
 fn route_for(
@@ -1647,7 +1680,7 @@ fn route_for(
     router: &mut HalRouter,
     selection: &SidecarSelection,
     family: &str,
-) -> FlashRoute {
+) -> FlashPlan {
     let description = read_id_sources(state, router, selection)
         .map(|(_, candidate, _)| format!("{candidate:X}"))
         .and_then(|device_id| {
@@ -1655,7 +1688,11 @@ fn route_for(
             let library = get_lib(&guard).ok()?;
             library.family_for(&device_id).cloned()
         });
-    flash_route(family, description.as_ref())
+    let route = flash_route(family, description.as_ref());
+    FlashPlan {
+        route,
+        family: description,
+    }
 }
 
 /// Why a family's flash cannot be programmed yet.
@@ -1808,9 +1845,9 @@ async fn swd_flash_erase(
     // `router` to a closure that holds it mutably until that branch ends, so a
     // decision made after the branch began could no longer read the
     // identification registers.
-    let route = route_for(&state, &mut router, &selection, &family);
+    let plan = route_for(&state, &mut router, &selection, &family);
 
-    if route == FlashRoute::Internal {
+    if plan.route == FlashRoute::Internal {
         // Both operations on an internal flash go through the sidecar, so the
         // erase and the write that follows it share one implementation and can
         // be checked together.
@@ -1818,6 +1855,7 @@ async fn swd_flash_erase(
         // One page per request: the sidecar answers a request and cannot stream
         // progress from inside one, so a single call over the whole range leaves
         // the caller with nothing to report until it is over.
+        let description = plan.family.as_ref().map(sidecar_family);
         let page = checked_page_size(page_size)?;
         let chunk = DEBUG_CHUNK.max(page);
         let mut done = 0usize;
@@ -1830,6 +1868,7 @@ async fn swd_flash_erase(
                     address + done as u32,
                     take,
                     page,
+                    description.as_ref(),
                 )
                 .map_err(|error| format!("擦除失败: {error}"))?;
             done += take;
@@ -1842,7 +1881,7 @@ async fn swd_flash_erase(
     // still compiled, so it keeps being checked; it is reached only once
     // `flash_route` stops answering `ExternalParked`. Commenting it out instead
     // would mean it silently stopped being verified.
-    if route == FlashRoute::ExternalParked {
+    if plan.route == FlashRoute::ExternalParked {
         return Err(parked_external_flash(&family));
     }
 
@@ -1891,15 +1930,16 @@ async fn swd_flash_write(
     // takes `router` into a closure for the rest of its scope, so the
     // identification registers cannot be read from inside either branch without
     // borrowing `router` while the closure still holds it.
-    let route = route_for(&state, &mut router, &selection, &family);
+    let plan = route_for(&state, &mut router, &selection, &family);
 
-    if route == FlashRoute::Internal {
+    if plan.route == FlashRoute::Internal {
         // Programming an internal flash means writing one halfword at a time,
         // which the debugger cannot do: this adapter's access port truncates
         // every address to a four byte boundary. The part's own core can, so the
         // write is done by a routine placed in its memory.
         // Same reasoning as the erase: one page per request so the caller can
         // report progress. A whole-image call would be silent until it ended.
+        let description = plan.family.as_ref().map(sidecar_family);
         let page = checked_page_size(page_size)?;
         let chunk = DEBUG_CHUNK.max(page);
         // Programming can only clear bits, so a location that already holds data
@@ -1917,6 +1957,7 @@ async fn swd_flash_write(
                     address + erased as u32,
                     take,
                     page,
+                    description.as_ref(),
                 )
                 .map_err(|error| format!("写入前擦除失败: {error}"))?;
             erased += take;
@@ -1933,6 +1974,7 @@ async fn swd_flash_write(
                     address + done as u32,
                     &bytes[done..done + take],
                     page,
+                    description.as_ref(),
                 )
                 .map_err(|error| format!("写入失败: {error}"))?;
             done += take;
@@ -1951,7 +1993,7 @@ async fn swd_flash_write(
         // still compiled, so it keeps being checked; it is reached only once
         // `flash_route` stops answering `ExternalParked`. Commenting it out instead
         // would mean it silently stopped being verified.
-        if route == FlashRoute::ExternalParked {
+        if plan.route == FlashRoute::ExternalParked {
             return Err(parked_external_flash(&family));
         }
 

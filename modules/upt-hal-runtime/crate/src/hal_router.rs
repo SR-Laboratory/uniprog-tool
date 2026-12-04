@@ -5,7 +5,7 @@
 //! sessions and routes HAL operations such as SPI transactions to the
 //! matching adapter.
 
-use crate::upt_hal::{self, SidecarClient, SidecarDevice, SwdPortShape};
+use crate::upt_hal::{self, FlashFamily, SidecarClient, SidecarDevice, SwdPortShape};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use upt_plugin::{LoadedPlugin, PluginKind, PluginManager};
@@ -366,6 +366,10 @@ impl HalRouter {
     }
 
     /// Erase pages of an internal flash.
+    ///
+    /// `family` is the description the caller read from the library; the
+    /// sidecar builds its register block from it. Without one the sidecar keeps
+    /// its default block.
     pub fn swd_erase_internal(
         &mut self,
         adapter_name: &str,
@@ -373,9 +377,10 @@ impl HalRouter {
         address: u32,
         length: usize,
         page_size: usize,
+        family: Option<&FlashFamily>,
     ) -> Result<usize, String> {
         let (client, session_id) = self.swd_client(adapter_name, device_id)?;
-        client.swd_erase_internal(&session_id, address, length, page_size)
+        client.swd_erase_internal(&session_id, address, length, page_size, family)
     }
 
     /// Program an internal flash, with the part doing the writing.
@@ -386,9 +391,10 @@ impl HalRouter {
         address: u32,
         data: &[u8],
         page_size: usize,
+        family: Option<&FlashFamily>,
     ) -> Result<usize, String> {
         let (client, session_id) = self.swd_client(adapter_name, device_id)?;
-        client.swd_program_internal(&session_id, address, data, page_size)
+        client.swd_program_internal(&session_id, address, data, page_size, family)
     }
 
     /// Move bytes through the target's own SPI bridge.
