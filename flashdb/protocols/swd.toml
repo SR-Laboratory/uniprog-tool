@@ -564,6 +564,16 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_469]
+controller         = "l4"
+page_source        = "family"
+page               = 4096
+program            = "halfword"
+erase              = "page"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
+page_dual          = 2048
+optr_dual_bit      = 22
 device_id = 0x469
 name = "STM32G47/G48xx"
 max_flash_kb = 512
@@ -572,6 +582,17 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_470]
+controller         = "l4"
+page_source        = "family"
+page               = 8192
+program            = "halfword"
+erase              = "page"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
+page_dual          = 4096
+optr_dual_bit      = 22
+optr_dual_bit_small = 21
 device_id = 0x470
 name = "STM32L4R/L4Sxx"
 max_flash_kb = 2048
@@ -580,6 +601,17 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_471]
+controller         = "l4"
+page_source        = "family"
+page               = 8192
+program            = "halfword"
+erase              = "page"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
+page_dual          = 4096
+optr_dual_bit      = 22
+optr_dual_bit_small = 21
 device_id = 0x471
 name = "STM32L4P/L4Qxx"
 max_flash_kb = 1024

@@ -31,6 +31,9 @@ const REQUIRED_FAMILY_FIELDS = [
 const familyMissing = (entry) => {
   const missing = REQUIRED_FAMILY_FIELDS.filter((field) => entry[field] === undefined)
   if (entry.page_source === 'family' && entry.page === undefined) missing.push('page')
+  if (entry.page !== undefined && entry.page_dual !== undefined && entry.page !== entry.page_dual) {
+    if (entry.optr_dual_bit === undefined) missing.push('optr_dual_bit')
+  }
   if (entry.page_source !== undefined && !['family', 'model'].includes(entry.page_source)) {
     missing.push('page_source(=family|model)')
   }
