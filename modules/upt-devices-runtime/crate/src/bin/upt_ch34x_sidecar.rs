@@ -72,6 +72,53 @@ fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, String> {
 // JSON-RPC helpers.
 // ---------------------------------------------------------------------------
 
+/// Append one line describing a hardware request to the trace file.
+///
+/// The caller's log says what it meant to do; this says what actually arrived,
+/// with the values that decide where an operation lands. Set `UNIPROG_TRACE` to
+/// pick the file, otherwise it goes in the temporary directory. Every failure is
+/// ignored: a trace that cannot be written must never affect the operation it
+/// describes.
+fn trace_request(op: &str, request: &Value, session: &str) {
+    use std::io::Write;
+
+    let path = std::env::var("UNIPROG_TRACE").unwrap_or_else(|_| {
+        std::env::temp_dir()
+            .join("uniprog-sidecar-trace.log")
+            .to_string_lossy()
+            .into_owned()
+    });
+    let mut fields = String::new();
+    for key in [
+        "address",
+        "length",
+        "count",
+        "page_size",
+        "batch",
+        "divider",
+    ] {
+        if let Some(value) = request.get(key) {
+            fields.push_str(&format!(" {key}={value}"));
+        }
+    }
+    if let Some(data) = request.get("data_b64").and_then(Value::as_str) {
+        // Base64 carries three bytes per four characters; the length is what
+        // matters here, not the payload.
+        fields.push_str(&format!(" data_bytes={}", data.len() * 3 / 4));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "{stamp} session={session} op={op}{fields}");
+    }
+}
+
 fn success_response(id: u64, result: Value) -> Value {
     json!({ "id": id, "result": result })
 }
@@ -959,6 +1006,7 @@ fn main() {
                     Some(current) if current.id == sid => {
                         let op = params.get("op").cloned().unwrap_or_else(|| json!({}));
                         let op_name = op.get("op").and_then(Value::as_str).unwrap_or("");
+                        trace_request(op_name, &op, sid);
                         match &mut current.backend {
                             SessionBackend::Programmer(device) => match op_name {
                                 "spi_transact" => handle_spi_transact(id, &op, device),
