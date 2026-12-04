@@ -34,12 +34,8 @@ use upt_devices::target::{SwdError, TargetAccess};
 
 /// Where a part's flash starts, as the model holds it.
 const FLASH_BASE: u32 = 0x0800_0000;
-/// Lock bit of a control register, set while the controller refuses operations.
-const CONTROL_LOCK: u32 = 1 << 7;
 /// Program select in a control register.
 const CONTROL_PROGRAM: u32 = 1 << 0;
-/// Set when an operation has completed, and cleared by writing it back.
-const STATUS_END_OF_OPERATION: u32 = 1 << 5;
 
 /// The routine that stores one halfword, `STRH R1,[R0]` then `BKPT 0`.
 const ROUTINE_HALFWORD: u32 = 0xBE00_8001;
@@ -86,11 +82,13 @@ struct Block {
 impl Block {
     fn new(registers: FlashRegisters) -> Self {
         Self {
-            registers,
             // A controller comes out of reset locked, and refusing to report
             // anything else would let an unlock sequence that never ran look
-            // like one that did.
-            control: CONTROL_LOCK,
+            // like one that did. The position of the lock is the block's: on
+            // the blocks that take a sector number in the control register it
+            // is not bit 7, which is part of that number.
+            control: registers.lock_bit,
+            registers,
             status: 0,
             unlocked: false,
             first_key: false,
@@ -98,6 +96,18 @@ impl Block {
             programming: false,
             busy_reads: 0,
         }
+    }
+
+    /// What a finished operation leaves in the status register.
+    ///
+    /// The position is the block's, not a shared one: it is where that
+    /// controller reports completion, and zero on a block that reports a
+    /// finished operation by clearing a busy flag instead of setting one. A
+    /// fixed bit here would have the part latch a bit the block puts a
+    /// programming error at, and the driver would read a completed erase as a
+    /// failed one.
+    fn completion(&self) -> u32 {
+        self.registers.completion_bit
     }
 }
 
@@ -278,6 +288,11 @@ impl Part {
         let block = self.blocks[index];
         let control = block.control;
         let registers = block.registers;
+        if !block.unlocked {
+            self.violations
+                .push(format!("block {index} was started while it was locked"));
+            return;
+        }
         if control & registers.page_erase == 0 {
             self.violations.push(format!(
                 "block {index} was started with control 0x{control:08X}, which selects no erase"
@@ -349,7 +364,7 @@ impl Part {
         self.wipe(offset, size, index);
         let busy = u32::from(registers.busy_mask != 0);
         if let Some(block) = self.blocks.get_mut(index) {
-            block.status |= STATUS_END_OF_OPERATION;
+            block.status |= block.completion();
             block.busy_reads = busy;
             block.control &= !registers.start_bit;
         }
@@ -398,7 +413,7 @@ impl Part {
                 });
                 let registers = self.blocks[index].registers;
                 if let Some(block) = self.blocks.get_mut(index) {
-                    block.status |= STATUS_END_OF_OPERATION;
+                    block.status |= block.completion();
                     block.busy_reads = u32::from(registers.busy_mask != 0);
                 }
             }
@@ -448,15 +463,16 @@ impl TargetAccess for Part {
             let block = self.blocks[index];
             if block.busy_reads > 0 {
                 self.blocks[index].busy_reads -= 1;
-                return Ok(block.registers.busy_mask & !STATUS_END_OF_OPERATION);
+                return Ok(block.registers.busy_mask & !block.completion());
             }
             return Ok(block.status);
         }
         if let Some(index) = self.block_at(address, |registers| registers.control) {
-            return Ok(if self.blocks[index].unlocked {
-                self.blocks[index].control & !CONTROL_LOCK
+            let block = self.blocks[index];
+            return Ok(if block.unlocked {
+                block.control & !block.registers.lock_bit
             } else {
-                self.blocks[index].control | CONTROL_LOCK
+                block.control | block.registers.lock_bit
             });
         }
         if self.block_at(address, |registers| registers.key).is_some() {
@@ -504,7 +520,7 @@ impl TargetAccess for Part {
         }
         if let Some(index) = self.block_at(address, |registers| registers.control) {
             let registers = self.blocks[index].registers;
-            self.blocks[index].control = value & !CONTROL_LOCK;
+            self.blocks[index].control = value & !registers.lock_bit;
             self.blocks[index].programming = value & CONTROL_PROGRAM != 0;
             if value & registers.start_bit != 0 {
                 self.start(index);
@@ -514,7 +530,7 @@ impl TargetAccess for Part {
         if let Some(index) = self.block_at(address, |registers| registers.status) {
             // The completion and error flags are cleared by writing them back.
             let block = &mut self.blocks[index];
-            block.status &= !(value & (STATUS_END_OF_OPERATION | block.registers.error_mask));
+            block.status &= !(value & (block.completion() | block.registers.error_mask));
             return Ok(());
         }
         if let Some(index) = self

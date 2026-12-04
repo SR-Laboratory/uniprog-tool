@@ -171,6 +171,9 @@ sr_error_mask      = 0x000000FA
 cr_page_erase      = 0x00000002
 cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
 verified_on_hardware = false
+# FLASH_BKER, BIT(11): names the second bank while the page number restarts
+# (stm32l4x.h:26, cr_bker_mask at stm32l4x.c:2017, used at stm32l4x.c:1460)
+cr_bker            = 0x00000800
 device_id = 0x415
 name = "STM32L47/L48xx"
 max_flash_kb = 1024
@@ -1077,6 +1080,9 @@ sr_error_mask      = 0x000000FA
 cr_page_erase      = 0x00000002
 cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
 verified_on_hardware = false
+# FLASH_BKER, BIT(11): names the second bank while the page number restarts
+# (stm32l4x.h:26, cr_bker_mask at stm32l4x.c:2017, used at stm32l4x.c:1460)
+cr_bker            = 0x00000800
 device_id = 0x461
 name = "STM32L49/L4Axx"
 max_flash_kb = 1024

@@ -62,10 +62,26 @@ pub struct FlashRegisters {
     /// Status bits that are set while the controller is working.
     ///
     /// Zero for a description that carries no busy signal; the wait then watches
-    /// the end-of-operation bit only, which is what [`FlashRegisters::f1`] does.
-    /// A family description fills this in, because the bit that reports
-    /// completion is not at the same position on every controller.
+    /// the completion bit only, which is what [`FlashRegisters::f1`] does. A
+    /// family description fills this in, because the bit that reports a running
+    /// operation is not at the same position on every controller.
     pub busy_mask: u32,
+    /// Status bit that is set once an operation has finished, zero where the
+    /// block names none.
+    ///
+    /// Travels with the controller for the same reason the start bit does. The
+    /// F1 block reports completion at bit 5, but that position belongs to a
+    /// programming alignment error on the F2 and L4 blocks, and the F2 block
+    /// names no completion flag at all: it reports a finished operation by
+    /// clearing the busy flag, which `busy_mask` above already describes.
+    pub completion_bit: u32,
+    /// Bit of the control register that reports the controller as locked.
+    ///
+    /// The F1 block keeps it at bit 7, but the control word the F2 and L4 blocks
+    /// take carries sector numbers from bit 3 upwards, so bit 7 is part of a
+    /// sector number there and a fixed position would read a locked controller
+    /// as unlocked.
+    pub lock_bit: u32,
     /// Status bits that mean the last operation failed.
     pub error_mask: u32,
     /// Control bits that select a page or sector erase.
@@ -92,6 +108,8 @@ impl FlashRegisters {
             page_in_control: false,
             start_bit: CONTROL_START,
             busy_mask: 0,
+            completion_bit: STATUS_END_OF_OPERATION,
+            lock_bit: CONTROL_LOCK,
             error_mask: STATUS_ERRORS,
             page_erase: CONTROL_PAGE_ERASE,
         }
@@ -267,6 +285,43 @@ impl Stm32Controller {
         matches!(self, Self::F2 | Self::L4 | Self::H7)
     }
 
+    /// Bit the status register sets when an operation has finished.
+    ///
+    /// Zero where the block names no such flag. The F1 block puts it at 5
+    /// (`stm32f1x.c:80`), and the F2 and L4 blocks put a programming alignment
+    /// error there instead (`stm32f2x.c:156`, `stm32l4x.h:44`), so a fixed
+    /// position would read a finished erase as a failed one on those two. The
+    /// L4 block reports completion at bit 0 (`stm32l4x.h:48`), the Lx block at
+    /// bit 1 (`stm32lx.c:60`) and the H7 block at bit 16 (`stm32h7x.c:100`). The
+    /// F2 block names no flag: its operations finish by clearing the busy flag
+    /// at bit 16 (`stm32f2x.c:153`, waited on at `:289`), which the family's busy
+    /// mask already describes.
+    pub const fn completion_bit(self) -> u32 {
+        match self {
+            Self::F1 => STATUS_END_OF_OPERATION,
+            Self::F2 => 0,
+            Self::Lx => 1 << 1,
+            Self::L4 => 1 << 0,
+            Self::H7 => 1 << 16,
+        }
+    }
+
+    /// Bit of the control register that reports the controller as locked.
+    ///
+    /// Per controller for the same reason as the rest of the block: the older
+    /// block keeps the lock at bit 7 (`stm32f1x.c:71`), but bit 7 is part of a
+    /// sector number in the control word the F2 and L4 blocks take, so checking
+    /// it there would call a locked part unlocked and skip the two unlock keys
+    /// (`stm32f2x.c:150`, `stm32l4x.h:35`). The Lx and H7 blocks keep theirs at
+    /// bit 0 (`stm32lx.c:46`, `stm32h7x.c:78`).
+    pub const fn lock_bit(self) -> u32 {
+        match self {
+            Self::F1 => CONTROL_LOCK,
+            Self::F2 | Self::L4 => 1 << 31,
+            Self::Lx | Self::H7 => 1 << 0,
+        }
+    }
+
     /// Whether the controller needs a whole-word encode instead of fixed bits.
     pub const fn encodes_control_per_part(self) -> bool {
         matches!(self, Self::H7)
@@ -414,7 +469,9 @@ impl FlashRegisters {
     /// These parameters carry no masks, so the description names no busy signal
     /// and keeps the error and page erase bits this driver has always used; a
     /// family that travels with its own numbers uses
-    /// [`from_numbers`](Self::from_numbers) instead.
+    /// [`from_numbers`](Self::from_numbers) instead. The completion flag still
+    /// comes from the controller, because the position it sits at is a property
+    /// of the block rather than of the family.
     pub const fn from_family(params: &FamilyParams) -> Self {
         Self::from_numbers(
             params.controller,
@@ -452,6 +509,8 @@ impl FlashRegisters {
             page_in_control: controller.page_in_control(),
             start_bit: controller.start_bit(),
             busy_mask,
+            completion_bit: controller.completion_bit(),
+            lock_bit: controller.lock_bit(),
             error_mask,
             page_erase,
         }
@@ -459,11 +518,13 @@ impl FlashRegisters {
 
     /// The status bits a write acknowledges.
     ///
-    /// The completion flag plus this description's error flags: the default
+    /// The completion flag this block reports plus its error flags: the default
     /// layout yields [`STATUS_CLEAR`], and a family yields its own error bits so
-    /// a flag it does not report is not written back to it.
+    /// a flag it does not report is not written back to it. A block that names
+    /// no completion flag acknowledges its error flags alone, which is what the
+    /// F2 block's own driver does (`stm32f2x.c:304-312`).
     pub const fn status_clear(&self) -> u32 {
-        STATUS_END_OF_OPERATION | self.error_mask
+        self.completion_bit | self.error_mask
     }
 
     /// The address register of a layout that has one.
@@ -661,9 +722,15 @@ impl FlashFamily {
 
     /// What this family's two-bank arrangement changes about an erase.
     ///
-    /// `None` when the family carries no option bit: its erase unit and its bank
-    /// count are then fixed properties of the part, which is the arrangement the
-    /// erase path has always assumed.
+    /// `None` when the family carries no option bit and its sectors are one
+    /// unit: its erase unit and its bank count are then fixed properties of the
+    /// part, which is the arrangement the erase path has always assumed.
+    ///
+    /// A family whose sectors step is described even when it names no option
+    /// bit. That map is a property of the part rather than of the arrangement:
+    /// its sectors are not one unit for the whole part, so the fixed page size
+    /// the erase path falls back on erases the first sector again for every
+    /// step and leaves the rest of the part untouched.
     ///
     /// The part's capacity is not part of this: the description carries the
     /// register it is read from, and the erase path reads it before it decides
@@ -675,13 +742,13 @@ impl FlashFamily {
     /// arrangement, and the rest of the map follows from the rule those numbers
     /// were read from (`stm32f2x.c:899-906`).
     pub fn erase_geometry(&self) -> Result<Option<EraseGeometry>, SwdError> {
-        let Some(option) = self.bank_option else {
+        if self.bank_option.is_none() && self.sector_uniform {
             return Ok(None);
-        };
+        }
         Ok(Some(EraseGeometry {
             page_single: self.page_single,
             page_dual: self.page_dual,
-            bank_option: Some(option),
+            bank_option: self.bank_option,
             bank_select: self.bank_select,
             size_reg: self.size_reg,
             max_capacity_kb: self.max_capacity_kb,
@@ -1160,6 +1227,10 @@ impl EraseLayout {
 }
 
 /// Lock bit in the control register; set means the controller is locked.
+///
+/// This is the F1 block's position. The position travels with the controller
+/// because the blocks that take a sector number in the control register use
+/// this bit for part of that number.
 const CONTROL_LOCK: u32 = 1 << 7;
 /// Page erase select.
 const CONTROL_PAGE_ERASE: u32 = 1 << 1;
@@ -1198,15 +1269,20 @@ const STATUS_ERRORS: u32 = (1 << 2) | (1 << 4);
 #[allow(dead_code)] // used by the tests that script the status register
 const STATUS_BUSY: u32 = 1 << 0;
 
-/// Set when an operation has completed.
+/// Set when an operation has completed, on the F1 block.
+///
+/// The position is that block's, not a shared one: it is what
+/// [`Stm32Controller::completion_bit`] answers with for `F1`, and every other
+/// controller reports completion somewhere else or not with a flag at all.
 const STATUS_END_OF_OPERATION: u32 = 1 << 5;
 
 /// Flags cleared by writing one back.
 ///
 /// The end-of-operation flag is latched too, and leaving it set makes the next
 /// operation look as though it failed. This is the default layout's clear mask;
-/// an operation that carries a family builds the same value from that family's
-/// error mask, and the tests pin this constant as the default.
+/// an operation that carries a family builds the same value from the completion
+/// flag and the error mask that family reports, and the tests pin this constant
+/// as the default.
 #[allow(dead_code)] // pinned by the tests that check the default clear mask
 const STATUS_CLEAR: u32 = (1 << 5) | (1 << 2) | (1 << 4);
 
@@ -1382,14 +1458,14 @@ impl<'a> InternalFlash<'a> {
 
     fn unlocked(&mut self, registers: FlashRegisters) -> Result<(), SwdError> {
         let control = self.port.read(registers.control)?;
-        if control & CONTROL_LOCK == 0 {
+        if control & registers.lock_bit == 0 {
             return Ok(());
         }
         self.port.write(registers.key, KEY1)?;
         self.port.write(registers.key, KEY2)?;
 
         let control = self.port.read(registers.control)?;
-        if control & CONTROL_LOCK != 0 {
+        if control & registers.lock_bit != 0 {
             return Err(SwdError::new(
                 "unlock",
                 format!("still locked after both keys: control 0x{control:08X}"),
@@ -1416,10 +1492,17 @@ impl<'a> InternalFlash<'a> {
     /// only set when the work is done, so that is what is waited for.
     ///
     /// A family that describes a busy mask brings its own completion signal,
-    /// because the end-of-operation bit is not at the same position on every
-    /// controller: the operation is over once the bits it reported have cleared
-    /// again. They have to have been seen first, or the same early poll would
-    /// read an idle register as a finished operation.
+    /// because the flag a finished operation sets is not at the same position on
+    /// every controller, and on two of them the position the older block uses
+    /// belongs to a programming error: the operation is over once the bits it
+    /// reported have cleared again. They have to have been seen first, or the
+    /// same early poll would read an idle register as a finished operation.
+    ///
+    /// The completion flag is checked at the position the description names and
+    /// not at all when it names none, which is the F2 block: it reports a
+    /// finished operation by clearing its busy flag and latches no flag of its
+    /// own, so a fixed position here would read the programming alignment error
+    /// at bit 5 as a completed erase.
     fn wait_end(&mut self, registers: FlashRegisters) -> Result<(), SwdError> {
         let mut busy_seen = false;
         for _ in 0..POLL_LIMIT {
@@ -1430,7 +1513,7 @@ impl<'a> InternalFlash<'a> {
                     format!("status 0x{status:08X} reports an error"),
                 ));
             }
-            if status & STATUS_END_OF_OPERATION != 0 {
+            if registers.completion_bit != 0 && status & registers.completion_bit != 0 {
                 return Ok(());
             }
             if registers.busy_mask != 0 {
@@ -1963,6 +2046,7 @@ pub(crate) mod tests {
                 routine_at: 0,
                 registers,
                 second,
+                running: 0,
             };
             let mut flash = InternalFlash::new(&mut port, registers, page_size);
             flash.set_second_bank(second);
@@ -2026,6 +2110,12 @@ pub(crate) mod tests {
         registers: FlashRegisters,
         /// The second block the description named, when the part has one.
         second: Option<SecondBank>,
+        /// Status reads still to be answered with the block's busy flag, so an
+        /// operation is seen running before it is seen finishing. A block that
+        /// names no completion flag of its own reports a finished operation by
+        /// clearing this flag, so a fake that never set it would leave the wait
+        /// with nothing to observe.
+        running: u32,
         status_script: Rc<RefCell<std::collections::VecDeque<u32>>>,
     }
 
@@ -2055,6 +2145,10 @@ pub(crate) mod tests {
                     if let Some(status) = self.status_script.borrow_mut().pop_front() {
                         return Ok(status);
                     }
+                    if self.running > 0 {
+                        self.running -= 1;
+                        return Ok(block.busy_mask & !block.completion_bit);
+                    }
                     let mut left = self.busy_polls.borrow_mut();
                     if *left > 0 {
                         *left -= 1;
@@ -2063,13 +2157,15 @@ pub(crate) mod tests {
                     if *self.error.borrow() {
                         return Ok(STATUS_BUSY | STATUS_ERRORS);
                     }
-                    // An idle controller that has finished reports the end of
-                    // operation, which is what the wait polls for.
-                    return Ok(STATUS_END_OF_OPERATION);
+                    // An idle controller that has finished reports the
+                    // completion flag its block keeps, which is what the wait
+                    // polls for; a block that keeps none reports it by having
+                    // cleared the busy flag above.
+                    return Ok(block.completion_bit);
                 }
                 if address == block.control {
                     let locked = self.locked.borrow();
-                    return Ok(if *locked { CONTROL_LOCK } else { 0 });
+                    return Ok(if *locked { block.lock_bit } else { 0 });
                 }
             }
             if let Some(word) = self.memory.borrow().get(&address) {
@@ -2088,6 +2184,18 @@ pub(crate) mod tests {
                 // The second key is what actually unlocks.
                 if value == KEY2 {
                     *self.locked.borrow_mut() = false;
+                }
+            }
+            // A control word that selects an operation starts one, so the block
+            // reports itself busy for the next status read. Only a block that
+            // carries a busy mask can say that; the one that names none reports
+            // completion with a flag instead.
+            if let Some(block) = self.registers_here(address) {
+                if address == block.control
+                    && block.busy_mask != 0
+                    && value & (block.start_bit | CONTROL_PROGRAM) != 0
+                {
+                    self.running = 1;
                 }
             }
             // The routine the core is handed is one store followed by a
@@ -2352,6 +2460,7 @@ pub(crate) mod tests {
             routine_at: 0,
             registers,
             second: None,
+            running: 0,
         };
         let mut flash = InternalFlash::new(&mut port, registers, 0);
 
@@ -2444,10 +2553,10 @@ pub(crate) mod tests {
 
     /// A register description whose page number lives in the control register.
     ///
-    /// The masks are the ones the wait path in this module understands, not the
-    /// family's own: this driver polls the completion flag at bit 5, and the L4
-    /// controller reports one of its errors there, so what these tests ask about
-    /// is the page size and the bank bit rather than that arrangement.
+    /// One error bit and no busy mask, so the wait finishes on the completion
+    /// flag this block keeps at bit 0 rather than on a busy flag: what these
+    /// tests ask about is the page size and the bank bit, and the block's own
+    /// completion position is the one the wait has to find.
     fn l4_registers() -> FlashRegisters {
         FlashRegisters::from_numbers(
             Stm32Controller::L4,
@@ -2497,17 +2606,16 @@ pub(crate) mod tests {
     /// smallest sector, 2048 KiB largest part, OPTCR bit 30 selecting the
     /// arrangement, two banks above 1024 KiB, and the second bank named by
     /// control bit 7 (`stm32f2x.c:166`, `:1147`, `:633`, `:149`). The SR masks
-    /// are the ones this module's wait path understands rather than the family's
-    /// own, for the same reason the `l4_registers` helper uses them: the test
-    /// asks about the sector map, and this block reports its completion at
-    /// bit 5.
+    /// are the family's own: this block reports a finished operation by clearing
+    /// its busy flag rather than with a flag of its own, so the wait needs the
+    /// busy bit the record carries.
     fn stepped_family() -> FlashFamily {
         FlashFamily::from_numbers(
             Some(1),
             Some(0x4002_3C00),
             Some(2),
-            Some(0x0000_0000),
-            Some(0x0000_0002),
+            Some(0x0001_0000),
+            Some(0x0000_00F2),
             Some(0x0000_0002),
         )
         .expect("the F2 block")
@@ -2545,16 +2653,15 @@ pub(crate) mod tests {
     /// smallest sector, so the rule makes the largest 256 KiB, 2048 KiB as the
     /// largest part, the single-bank arrangement named by a set bit 29 of the
     /// option word, and the second bank named by control bit 7. The SR masks are
-    /// the ones this module's wait path understands rather than the family's own,
-    /// for the same reason `stepped_family` uses them: the test asks about the
-    /// sector map, and this block reports its completion at bit 5.
+    /// the family's own, for the same reason `stepped_family` carries them: the
+    /// operation finishes by clearing the busy flag.
     fn f451_family() -> FlashFamily {
         FlashFamily::from_numbers(
             Some(1),
             Some(0x4002_3C00),
             Some(2),
-            Some(0x0000_0000),
-            Some(0x0000_0002),
+            Some(0x0001_0000),
+            Some(0x0000_00F2),
             Some(0x0000_0002),
         )
         .expect("the F2 block")
@@ -3309,6 +3416,47 @@ mod family_tests {
         assert!(Stm32Controller::F2.page_in_control());
         assert!(Stm32Controller::L4.page_in_control());
         assert!(Stm32Controller::H7.page_in_control());
+    }
+
+    #[test]
+    fn the_completion_flag_sits_where_its_own_block_puts_it() {
+        // stm32f1x.c:80 EOP bit 5, stm32l4x.h:48 EOP bit 0, stm32lx.c:60 EOP
+        // bit 1, stm32h7x.c:100 EOPF bit 16. The F2 block names no flag of its
+        // own (stm32f2x.c:153): a finished operation there is one whose busy
+        // flag has cleared (:289).
+        assert_eq!(Stm32Controller::F1.completion_bit(), 1 << 5);
+        assert_eq!(Stm32Controller::F2.completion_bit(), 0);
+        assert_eq!(Stm32Controller::Lx.completion_bit(), 1 << 1);
+        assert_eq!(Stm32Controller::L4.completion_bit(), 1 << 0);
+        assert_eq!(Stm32Controller::H7.completion_bit(), 1 << 16);
+    }
+
+    #[test]
+    fn no_block_reports_completion_with_a_bit_its_families_call_an_error() {
+        // The failure this pairing keeps out: an erase that finished reported
+        // 0x20, and the F2 and L4 masks read that as a programming alignment
+        // error (stm32f2x.c:156, stm32l4x.h:44), so the path called a completed
+        // erase a failed one.
+        for (controller, error_mask) in [
+            (Stm32Controller::F2, 0x0000_00F2u32),
+            (Stm32Controller::L4, 0x0000_00FA),
+        ] {
+            let completion = controller.completion_bit();
+            assert_eq!(completion & error_mask, 0, "{controller:?}");
+        }
+    }
+
+    #[test]
+    fn the_lock_bit_is_not_the_same_on_every_controller() {
+        // stm32f1x.c:71 LOCK bit 7, stm32f2x.c:150 and stm32l4x.h:35 bit 31,
+        // stm32lx.c:46 and stm32h7x.c:78 bit 0. Bit 7 is part of a sector
+        // number on the blocks that take one in the control register, so a
+        // fixed position there would read a locked part as unlocked.
+        assert_eq!(Stm32Controller::F1.lock_bit(), 1 << 7);
+        assert_eq!(Stm32Controller::F2.lock_bit(), 1 << 31);
+        assert_eq!(Stm32Controller::Lx.lock_bit(), 1 << 0);
+        assert_eq!(Stm32Controller::L4.lock_bit(), 1 << 31);
+        assert_eq!(Stm32Controller::H7.lock_bit(), 1 << 0);
     }
 
     #[test]
