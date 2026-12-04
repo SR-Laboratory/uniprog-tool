@@ -34,8 +34,12 @@ use upt_devices::target::{SwdError, TargetAccess};
 
 /// Where a part's flash starts, as the model holds it.
 const FLASH_BASE: u32 = 0x0800_0000;
-/// Program select in a control register.
-const CONTROL_PROGRAM: u32 = 1 << 0;
+/// The two pairs of values the Lx block takes to open its control register and
+/// its program memory (`stm32lx.c:69-72`).
+const LX_PE_KEY1: u32 = 0x89AB_CDEF;
+const LX_PE_KEY2: u32 = 0x0203_0405;
+const LX_PRG_KEY1: u32 = 0x8C9D_AEBF;
+const LX_PRG_KEY2: u32 = 0x1314_1516;
 
 /// The routine that stores one halfword, `STRH R1,[R0]` then `BKPT 0`.
 const ROUTINE_HALFWORD: u32 = 0xBE00_8001;
@@ -67,13 +71,20 @@ struct Block {
     registers: FlashRegisters,
     control: u32,
     status: u32,
-    /// Whether the two unlock keys have been written, in order.
+    /// Lock bits still set. The Lx block has two, the others one.
+    locks: u32,
+    /// Whether the unlock sequence has been completed.
     unlocked: bool,
     first_key: bool,
+    /// Whether the program memory's own pair of keys has been written.
+    program_key_done: bool,
     /// Where the address register was left, for a block that has one.
     address_register: Option<u32>,
     /// Whether the block is armed to accept programming stores.
     programming: bool,
+    /// Whether the control register has selected an erase that the write of
+    /// zero to the page's first word will carry out.
+    erase_armed: bool,
     /// Status reads still to be answered with the busy flag before the
     /// completion flag is offered, so the wait path sees a running operation.
     busy_reads: u32,
@@ -90,10 +101,13 @@ impl Block {
             control: registers.lock_bit,
             registers,
             status: 0,
+            locks: registers.lock_bit,
             unlocked: false,
             first_key: false,
+            program_key_done: false,
             address_register: None,
             programming: false,
+            erase_armed: false,
             busy_reads: 0,
         }
     }
@@ -510,19 +524,59 @@ impl TargetAccess for Part {
     fn write(&mut self, address: u32, value: u32) -> Result<(), SwdError> {
         self.writes.push((address, value));
         if let Some(index) = self.block_at(address, |registers| registers.key) {
+            let registers = self.blocks[index].registers;
             let block = &mut self.blocks[index];
-            if value == 0x4567_0123 {
+            if registers.program_key.is_some() {
+                // The block's pair clears PELOCK and the program memory's pair
+                // clears PRGLOCK (`stm32lx.c:46-47`, `:1092-1128`).
+                if value == LX_PE_KEY1 {
+                    block.first_key = true;
+                } else if value == LX_PE_KEY2 && block.first_key {
+                    block.locks &= !(1 << 0);
+                }
+            } else if value == 0x4567_0123 {
                 block.first_key = true;
             } else if value == 0xCDEF_89AB && block.first_key {
-                block.unlocked = true;
+                block.locks = 0;
+            }
+            block.unlocked = block.locks == 0;
+            if block.unlocked && registers.program_select == 0 {
+                block.programming = true;
+            }
+            return Ok(());
+        }
+        if let Some(index) = self
+            .blocks
+            .iter()
+            .position(|block| block.registers.program_key == Some(address))
+        {
+            let registers = self.blocks[index].registers;
+            let block = &mut self.blocks[index];
+            if value == LX_PRG_KEY1 {
+                block.program_key_done = true;
+            } else if value == LX_PRG_KEY2 && block.program_key_done {
+                block.locks &= !(1 << 1);
+            }
+            block.unlocked = block.locks == 0;
+            if block.unlocked && registers.program_select == 0 {
+                block.programming = true;
             }
             return Ok(());
         }
         if let Some(index) = self.block_at(address, |registers| registers.control) {
             let registers = self.blocks[index].registers;
-            self.blocks[index].control = value & !registers.lock_bit;
-            self.blocks[index].programming = value & CONTROL_PROGRAM != 0;
-            if value & registers.start_bit != 0 {
+            let block = &mut self.blocks[index];
+            block.control = value & !registers.lock_bit;
+            if registers.program_select != 0 {
+                block.programming = value & registers.program_select != 0;
+            }
+            // A block whose erase is carried out by the page's first word is
+            // armed here and started by that write, not by a control bit.
+            if registers.erase_by_first_word && value & registers.page_erase != 0 {
+                block.erase_armed = true;
+            }
+            let starts = value & registers.start_bit != 0;
+            if starts {
                 self.start(index);
             }
             return Ok(());
@@ -540,6 +594,29 @@ impl TargetAccess for Part {
         {
             self.blocks[index].address_register = Some(value);
             return Ok(());
+        }
+        // A block whose erase is carried out by the page's first word starts
+        // the operation with that write: the word names the page, and the value
+        // written is not what lands in the flash (`stm32lx.c:1236`).
+        if let Some(offset) = self.flash_offset(address) {
+            let index = self.serving_block(address);
+            if self.blocks[index].erase_armed {
+                self.blocks[index].erase_armed = false;
+                match self.sector_holding(offset) {
+                    Some((start, size)) => {
+                        self.wipe(start, size, index);
+                        let registers = self.blocks[index].registers;
+                        let completion = self.blocks[index].completion();
+                        self.blocks[index].status |= completion;
+                        self.blocks[index].busy_reads = u32::from(registers.busy_mask != 0);
+                    }
+                    None => self.violations.push(format!(
+                        "an erase was started at 0x{address:08X}, which is not in a sector of \
+                         the part"
+                    )),
+                }
+                return Ok(());
+            }
         }
         if Some(address) == self.option.map(|option| option.register) {
             self.option_word = value;
@@ -825,14 +902,17 @@ fn check(library: &Chiplib, record: &FamilyRecord) -> Outcome {
     // register for the page's address has no way to be told which page to
     // erase. That is the description, not the part, and it is reported before
     // anything is driven because the refusal is what the operation path does.
-    if !registers.page_in_control && registers.address.is_none() {
+    // A block that erases by writing the page's first word names the page with
+    // that write, so it needs neither of the other two.
+    if !registers.page_in_control && registers.address.is_none() && !registers.erase_by_first_word {
         return Outcome::Skip {
             reason: "the erase path cannot name a page: this controller takes no page \
-                     number in its control register and has no address register"
+                     number in its control register, has no address register, and does \
+                     not erase by writing the page's first word"
                 .to_string(),
         };
     }
-    if registers.start_bit == 0 {
+    if registers.start_bit == 0 && !registers.erase_by_first_word {
         return Outcome::Skip {
             reason: "the erase path cannot start an operation: this description carries no \
                      start bit, and the controller builds its whole control word per part"

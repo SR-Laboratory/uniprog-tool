@@ -184,7 +184,7 @@ source = "stm32l4x.c (L4 and folded families)"
 [families.stm32_416]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"
@@ -204,7 +204,7 @@ source = "stm32lx.c (L0 / L1)"
 [families.stm32_417]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"
@@ -357,7 +357,7 @@ source = "stm32f2x.c (F2 / F4 / F7)"
 [families.stm32_425]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"
@@ -377,7 +377,7 @@ source = "stm32lx.c (L0 / L1)"
 [families.stm32_427]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"
@@ -416,7 +416,7 @@ source = "stm32f1x.c (F0 / F1 / F3)"
 [families.stm32_429]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"
@@ -567,7 +567,7 @@ source = "stm32l4x.c (L4 and folded families)"
 [families.stm32_436]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"
@@ -587,7 +587,7 @@ source = "stm32lx.c (L0 / L1)"
 [families.stm32_437]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"
@@ -783,7 +783,7 @@ source = "stm32f1x.c (F0 / F1 / F3)"
 [families.stm32_447]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"
@@ -1006,7 +1006,7 @@ source = "stm32l4x.c (L4 and folded families)"
 [families.stm32_457]
 controller         = "lx"
 page_source        = "family"
-program            = "halfword"
+program            = "word"
 erase              = "page"
 banks              = 1
 sector_map         = "uniform"

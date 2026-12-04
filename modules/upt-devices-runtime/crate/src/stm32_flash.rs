@@ -45,6 +45,14 @@ pub struct FlashRegisters {
     /// sector number in the control register, and the Lx block starts an erase
     /// by writing the page's first word.
     pub address: Option<u32>,
+    /// Second key register, where a block keeps the program memory's unlock
+    /// values apart from its own.
+    ///
+    /// The Lx block unlocks in two steps: the block's two values go to `PEKEYR`
+    /// and the program memory's two to `PRGKEYR` (`stm32lx.c:31-32`), and the
+    /// second pair is what clears `PRGLOCK` (`stm32lx.c:1113-1128`). Every other
+    /// block takes one pair at one register.
+    pub program_key: Option<u32>,
     /// Offset from the control register to the second one, where a family has
     /// the operation select and the start bit in separate registers.
     pub second_control: Option<u32>,
@@ -56,9 +64,26 @@ pub struct FlashRegisters {
     /// them is the start bit, so encoding a page there starts an erase of
     /// whatever the address register happens to hold.
     pub page_in_control: bool,
+    /// Whether an erase is started by writing the page's first word rather than
+    /// by a bit of the control register.
+    ///
+    /// The Lx block arms the erase by writing `PROG|ERASE` to its control
+    /// register and then writes zero to the first word of the page
+    /// (`stm32lx.c:1224-1242`); that write is what starts the operation, so
+    /// there is no start bit to set and no register for the page address.
+    pub erase_by_first_word: bool,
     /// Bit that starts an erase. Not the same on every controller: 6 on the older
-    /// ones and 16 on the F2/F4/F7 block, so it travels with the registers.
+    /// ones and 16 on the F2/F4/F7 block, so it travels with the registers. Zero
+    /// where the operation is started by something other than a control bit.
     pub start_bit: u32,
+    /// Control bits that select programming, zero on a block that takes the
+    /// store without one.
+    ///
+    /// Bit 0 on the F1, F2 and L4 blocks. The Lx block programs a word by
+    /// writing it to the flash once the program memory is unlocked and needs no
+    /// select at all (`stm32lx.c:724-752`); the H7 block's select belongs to a
+    /// control word computed per part and is not described here.
+    pub program_select: u32,
     /// Status bits that are set while the controller is working.
     ///
     /// Zero for a description that carries no busy signal; the wait then watches
@@ -102,11 +127,14 @@ impl FlashRegisters {
             status: 0x4002_200C,
             control: 0x4002_2010,
             address: Some(0x4002_2014),
+            program_key: None,
             second_control: None,
             // The page is given by its address, not by a number in the control
             // register.
             page_in_control: false,
+            erase_by_first_word: false,
             start_bit: CONTROL_START,
+            program_select: CONTROL_PROGRAM,
             busy_mask: 0,
             completion_bit: STATUS_END_OF_OPERATION,
             lock_bit: CONTROL_LOCK,
@@ -118,6 +146,20 @@ impl FlashRegisters {
 
 const KEY1: u32 = 0x4567_0123;
 const KEY2: u32 = 0xCDEF_89AB;
+
+/// The two values that unlock the Lx block's control register.
+///
+/// They go to `PEKEYR` and clear `PELOCK` (`stm32lx.c:69-70`, written at
+/// `:1092-1098`).
+const LX_PE_KEY1: u32 = 0x89AB_CDEF;
+const LX_PE_KEY2: u32 = 0x0203_0405;
+
+/// The two values that unlock the Lx program memory.
+///
+/// They go to `PRGKEYR` and clear `PRGLOCK` (`stm32lx.c:71-72`, written at
+/// `:1113-1118`).
+const LX_PRG_KEY1: u32 = 0x8C9D_AEBF;
+const LX_PRG_KEY2: u32 = 0x1314_1516;
 
 /// Start bit on the older controllers, which begins an erase.
 const CONTROL_START: u32 = 1 << 6;
@@ -271,11 +313,36 @@ impl Stm32Controller {
     /// to hold on the other family.
     pub const fn start_bit(self) -> u32 {
         match self {
-            Self::F1 | Self::Lx => 1 << 6,
+            Self::F1 => 1 << 6,
             Self::F2 | Self::L4 => 1 << 16,
+            // The Lx block has no start bit: the erase is carried out by the
+            // write of zero to the page's first word (`stm32lx.c:1236`).
+            Self::Lx => 0,
             // H7 computes the whole control word per part; the bit is not
             // reachable through this description and must not be guessed.
             Self::H7 => 0,
+        }
+    }
+
+    /// Whether an erase is started by writing the page's first word.
+    ///
+    /// Only the Lx block works this way: its control register selects the
+    /// operation, and the write of zero to the page's first word carries it out
+    /// (`stm32lx.c:1224-1242`).
+    pub const fn erases_by_first_word(self) -> bool {
+        matches!(self, Self::Lx)
+    }
+
+    /// Control bits that select programming.
+    ///
+    /// Bit 0 on the blocks this driver arms with a select. Zero on the Lx block,
+    /// which takes the store itself once its program memory is unlocked
+    /// (`stm32lx.c:724-752`), and on the H7 block, whose select belongs to a
+    /// control word computed per part.
+    pub const fn program_select(self) -> u32 {
+        match self {
+            Self::F1 | Self::F2 | Self::L4 => CONTROL_PROGRAM,
+            Self::Lx | Self::H7 => 0,
         }
     }
 
@@ -312,13 +379,16 @@ impl Stm32Controller {
     /// block keeps the lock at bit 7 (`stm32f1x.c:71`), but bit 7 is part of a
     /// sector number in the control word the F2 and L4 blocks take, so checking
     /// it there would call a locked part unlocked and skip the two unlock keys
-    /// (`stm32f2x.c:150`, `stm32l4x.h:35`). The Lx and H7 blocks keep theirs at
-    /// bit 0 (`stm32lx.c:46`, `stm32h7x.c:78`).
+    /// (`stm32f2x.c:150`, `stm32l4x.h:35`). The H7 block keeps its lock at bit 0
+    /// (`stm32h7x.c:78`). The Lx block has two: `PELOCK` at bit 0 and `PRGLOCK`
+    /// at bit 1 (`stm32lx.c:46-47`), and both have to be clear before the
+    /// program memory can be written (`:1108`, `:1128`).
     pub const fn lock_bit(self) -> u32 {
         match self {
             Self::F1 => CONTROL_LOCK,
             Self::F2 | Self::L4 => 1 << 31,
-            Self::Lx | Self::H7 => 1 << 0,
+            Self::Lx => (1 << 0) | (1 << 1),
+            Self::H7 => 1 << 0,
         }
     }
 
@@ -408,6 +478,9 @@ struct BlockOffsets {
     /// The offset of the address register, `None` where the block has no such
     /// register.
     address: Option<u32>,
+    /// The offset of the program memory's key register, `None` where the block
+    /// unlocks its program memory with the same pair as the block itself.
+    program_key: Option<u32>,
 }
 
 impl BlockOffsets {
@@ -424,6 +497,7 @@ impl BlockOffsets {
                 status: 0x0C,
                 control: 0x10,
                 address: Some(0x14),
+                program_key: None,
             },
             // stm32f2x.c:130 KEYR, :132 SR, :133 CR; the register at +0x14 is
             // the option word, not an address.
@@ -432,13 +506,16 @@ impl BlockOffsets {
                 status: 0x0C,
                 control: 0x10,
                 address: None,
+                program_key: None,
             },
-            // stm32lx.c:29 PECR, :31 PEKEYR, :34 SR.
+            // stm32lx.c:29 PECR, :31 PEKEYR, :34 SR; the program memory's keys
+            // go to PRGKEYR at :32.
             Stm32Controller::Lx => Self {
                 key: 0x0C,
                 status: 0x18,
                 control: 0x04,
                 address: None,
+                program_key: Some(0x10),
             },
             // stm32l4x.c:187 KEYR, :189 SR, :190 CR.
             Stm32Controller::L4 => Self {
@@ -446,6 +523,7 @@ impl BlockOffsets {
                 status: 0x10,
                 control: 0x14,
                 address: None,
+                program_key: None,
             },
             // stm32h7x.c:52 KEYR, :54 SR, :55 CR.
             Stm32Controller::H7 => Self {
@@ -453,6 +531,7 @@ impl BlockOffsets {
                 status: 0x10,
                 control: 0x0C,
                 address: None,
+                program_key: None,
             },
         }
     }
@@ -500,14 +579,21 @@ impl FlashRegisters {
             Some(offset) => Some(regs_base + offset),
             None => None,
         };
+        let program_key = match offsets.program_key {
+            Some(offset) => Some(regs_base + offset),
+            None => None,
+        };
         Self {
             key: regs_base + offsets.key,
             status: regs_base + offsets.status,
             control: regs_base + offsets.control,
             address,
+            program_key,
             second_control: None,
             page_in_control: controller.page_in_control(),
+            erase_by_first_word: controller.erases_by_first_word(),
             start_bit: controller.start_bit(),
+            program_select: controller.program_select(),
             busy_mask,
             completion_bit: controller.completion_bit(),
             lock_bit: controller.lock_bit(),
@@ -1456,13 +1542,31 @@ impl<'a> InternalFlash<'a> {
         self.geometry = geometry;
     }
 
+    /// Open the block, and the program memory above it where that is separate.
+    ///
+    /// The Lx block keeps two locks and two key registers: `PEKEYR` takes the
+    /// two values that clear `PELOCK`, and `PRGKEYR` takes the two that clear
+    /// `PRGLOCK` (`stm32lx.c:1092-1128`). A block without a second key register
+    /// takes one pair at its key register. Either way the lock mask is read back
+    /// from the control register, so a block that did not open is reported
+    /// instead of written to.
     fn unlocked(&mut self, registers: FlashRegisters) -> Result<(), SwdError> {
         let control = self.port.read(registers.control)?;
         if control & registers.lock_bit == 0 {
             return Ok(());
         }
-        self.port.write(registers.key, KEY1)?;
-        self.port.write(registers.key, KEY2)?;
+        match registers.program_key {
+            Some(program_key) => {
+                self.port.write(registers.key, LX_PE_KEY1)?;
+                self.port.write(registers.key, LX_PE_KEY2)?;
+                self.port.write(program_key, LX_PRG_KEY1)?;
+                self.port.write(program_key, LX_PRG_KEY2)?;
+            }
+            None => {
+                self.port.write(registers.key, KEY1)?;
+                self.port.write(registers.key, KEY2)?;
+            }
+        }
 
         let control = self.port.read(registers.control)?;
         if control & registers.lock_bit != 0 {
@@ -1527,6 +1631,36 @@ impl<'a> InternalFlash<'a> {
         Err(SwdError::new(
             "flash operation",
             "the operation never completed".to_string(),
+        ))
+    }
+
+    /// Wait until the controller reports no operation in progress.
+    ///
+    /// The Lx erase arms its control register, waits for the busy flag to clear,
+    /// and only then writes the page's first word (`stm32lx.c:1224-1240`). That
+    /// first wait is not a completion wait: nothing has started yet, so the
+    /// completion flag is not set and [`wait_end`](Self::wait_end) would poll
+    /// for something that never arrives. A block that names no busy flag is
+    /// already idle by definition.
+    fn wait_idle(&mut self, registers: FlashRegisters) -> Result<(), SwdError> {
+        if registers.busy_mask == 0 {
+            return Ok(());
+        }
+        for _ in 0..POLL_LIMIT {
+            let status = self.port.read(registers.status)?;
+            if status & registers.error_mask != 0 {
+                return Err(SwdError::new(
+                    "flash operation",
+                    format!("status 0x{status:08X} reports an error"),
+                ));
+            }
+            if status & registers.busy_mask == 0 {
+                return Ok(());
+            }
+        }
+        Err(SwdError::new(
+            "flash operation",
+            "the controller never went idle".to_string(),
         ))
     }
 
@@ -1657,7 +1791,7 @@ impl<'a> InternalFlash<'a> {
         // second bank nothing names is refused here rather than erased through
         // the first bank's registers.
         let registers = self.registers_at(address)?;
-        let address_register = if registers.page_in_control {
+        let address_register = if registers.page_in_control || registers.erase_by_first_word {
             None
         } else {
             Some(registers.address_register()?)
@@ -1665,6 +1799,20 @@ impl<'a> InternalFlash<'a> {
         let layout = self.erase_layout()?;
         self.unlocked(registers)?;
         self.clear_flags(registers)?;
+        if registers.erase_by_first_word {
+            // The page is named by the address of its first word, so the
+            // address the caller gave is rounded down to one. The control
+            // register only selects the operation: the write of zero to that
+            // word is what erases the page (`stm32lx.c:1224-1242`). The value
+            // is a whole word write, not a halfword one (`:1236`).
+            let sector = layout.sector_at(flash_offset(address)?)?;
+            self.port.write(registers.control, registers.page_erase)?;
+            self.wait_idle(registers)?;
+            self.port.write(sector.address, 0)?;
+            self.wait_end(registers)?;
+            self.port.write(registers.control, 0)?;
+            return Ok(());
+        }
         let control = if registers.page_in_control {
             // The sector number counts from the part's flash base rather than
             // from the bottom of the address space, and the second bank's
@@ -1715,7 +1863,12 @@ impl<'a> InternalFlash<'a> {
 
         self.unlocked(registers)?;
         self.clear_flags(registers)?;
-        self.port.write(registers.control, CONTROL_PROGRAM)?;
+        // A block that names a program select is armed with it; one that takes
+        // the store directly is already open after the unlock.
+        if registers.program_select != 0 {
+            self.port
+                .write(registers.control, registers.program_select)?;
+        }
 
         let mut offset = 0usize;
         while offset < data.len() {
@@ -1729,7 +1882,9 @@ impl<'a> InternalFlash<'a> {
             offset += 2;
         }
 
-        self.port.write(registers.control, 0)?;
+        if registers.program_select != 0 {
+            self.port.write(registers.control, 0)?;
+        }
         Ok(())
     }
 
@@ -1820,7 +1975,10 @@ impl<'a> InternalFlash<'a> {
         self.port.write(routine_at, step.routine)?;
 
         self.unlocked(registers)?;
-        self.port.write(registers.control, CONTROL_PROGRAM)?;
+        if registers.program_select != 0 {
+            self.port
+                .write(registers.control, registers.program_select)?;
+        }
 
         let mut offset = 0usize;
         while offset < data.len() {
@@ -1924,7 +2082,9 @@ impl<'a> InternalFlash<'a> {
             ));
         }
 
-        self.port.write(registers.control, 0)?;
+        if registers.program_select != 0 {
+            self.port.write(registers.control, 0)?;
+        }
         Ok(())
     }
 
@@ -2132,7 +2292,10 @@ pub(crate) mod tests {
                 self.second.and_then(|bank| bank.registers),
             ];
             blocks.into_iter().flatten().find(|block| {
-                address == block.status || address == block.control || address == block.key
+                address == block.status
+                    || address == block.control
+                    || address == block.key
+                    || block.program_key == Some(address)
             })
         }
     }
@@ -2179,11 +2342,20 @@ pub(crate) mod tests {
 
         fn write(&mut self, address: u32, value: u32) -> Result<(), SwdError> {
             self.writes.borrow_mut().push((address, value));
-            let key = self.registers_here(address).map(|block| block.key);
-            if key == Some(address) && *self.lock_clears.borrow() {
-                // The second key is what actually unlocks.
-                if value == KEY2 {
-                    *self.locked.borrow_mut() = false;
+            let keyed = self.registers_here(address);
+            if *self.lock_clears.borrow() {
+                if let Some(block) = keyed {
+                    // The second key of the pair that opens the block is what
+                    // unlocks it. A block with a key register of its own for the
+                    // program memory opens only after that pair, which is the
+                    // position the Lx block reports as `PRGLOCK`.
+                    if Some(address) == block.program_key {
+                        if value == LX_PRG_KEY2 {
+                            *self.locked.borrow_mut() = false;
+                        }
+                    } else if address == block.key && value == KEY2 {
+                        *self.locked.borrow_mut() = false;
+                    }
                 }
             }
             // A control word that selects an operation starts one, so the block
@@ -2353,6 +2525,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_lx_erase_writes_zero_to_the_pages_first_word_after_arming_it() {
+        // The Lx block has no start bit and no address register: the operation
+        // is armed with PROG|ERASE and then carried out by a whole word write
+        // of zero to the page's first word (`stm32lx.c:1224-1242`). Every value
+        // and its position is pinned, because a write of zero to any other word
+        // would program that word instead of erasing the page.
+        let port = FakePort::default();
+        port.start_locked();
+        let registers = FlashRegisters::from_numbers(
+            Stm32Controller::Lx,
+            0x4002_3C00,
+            0x0000_0001,
+            0x0000_0F00,
+            0x0000_0208,
+        );
+        // The caller names a word inside the second page, not its first one.
+        let (outcome, writes) =
+            port.run_with(registers, 256, |flash| flash.erase_page(0x0800_01F0));
+        assert!(outcome.is_ok(), "{outcome:?}");
+
+        let key = 0x4002_3C0C;
+        let program_key = 0x4002_3C10;
+        let control = 0x4002_3C04;
+        let status = 0x4002_3C18;
+        assert_eq!(
+            writes,
+            vec![
+                // PELOCK is cleared by the block's pair, PRGLOCK by the program
+                // memory's pair (`stm32lx.c:1092-1118`).
+                (key, 0x89AB_CDEF),
+                (key, 0x0203_0405),
+                (program_key, 0x8C9D_AEBF),
+                (program_key, 0x1314_1516),
+                // The latched flags are acknowledged before the operation.
+                (status, 0x0000_0F02),
+                // PROG|ERASE: the family's own select (`stm32lx.c:1224`).
+                (control, 0x0000_0208),
+                // The page's first word, as a whole word, after the busy flag
+                // was seen to clear (`stm32lx.c:1230-1236`).
+                (0x0800_0100, 0x0000_0000),
+                (control, 0),
+            ]
+        );
+        // One status read after arming the control register and one after the
+        // word write: the two waits the sequence makes.
+        let status_reads = port.reads().iter().filter(|at| **at == status).count();
+        assert_eq!(status_reads, 2, "{:08X?}", port.reads());
+    }
+
+    #[test]
     fn a_program_writes_halfwords_and_waits_after_each() {
         let port = FakePort::default();
         *port.lock_clears.borrow_mut() = true;
@@ -2499,13 +2721,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_erase_on_a_block_without_an_address_register_stops_before_any_access() {
-        // One block is described with neither an address register nor a page
-        // number in its control register: its erase is started by writing the
-        // page's first word, which this path does not do. The refusal has to
-        // come before the first access rather than unlock the part and then find
-        // nowhere to put the address.
-        let mut refused = 0;
+    fn every_controller_names_the_page_it_erases_one_way_or_another() {
+        // A block that neither takes a page number in its control register, nor
+        // has an address register, nor starts the erase with the page's first
+        // word cannot be told which page to erase. The five descriptions have to
+        // cover one of the three, and the Lx block is the only one that takes
+        // the third way.
+        let mut by_first_word = 0;
         for controller in [
             Stm32Controller::F1,
             Stm32Controller::F2,
@@ -2520,34 +2742,21 @@ pub(crate) mod tests {
                 STATUS_ERRORS,
                 CONTROL_PAGE_ERASE,
             );
-            if registers.page_in_control {
-                // The page or sector number goes into the control register, so
-                // no address register is asked for at all.
+            let names_a_page = registers.page_in_control
+                || registers.address.is_some()
+                || registers.erase_by_first_word;
+            assert!(names_a_page, "{controller:?} cannot name a page");
+            if registers.erase_by_first_word {
+                by_first_word += 1;
+                // The two ways are exclusive: a block that writes the page's
+                // first word has neither a start bit nor an address register.
                 assert!(registers.address.is_none(), "{controller:?}");
-                continue;
+                assert_eq!(registers.start_bit, 0, "{controller:?}");
             }
-            if registers.address.is_some() {
-                continue;
-            }
-            refused += 1;
-
-            let port = FakePort::default();
-            // A part that would accept the keys, and an arrangement whose
-            // option word would be read on the way into the erase: neither may
-            // be reached.
-            *port.lock_clears.borrow_mut() = true;
-            let (outcome, writes) = port.run_with(registers, 1024, |flash| {
-                flash.set_erase_geometry(Some(one_bit_geometry(1024, 512)));
-                flash.erase_page(0x0800_0000)
-            });
-            let error = outcome.expect_err("an erase with nowhere to put the page address");
-            assert!(error.detail.contains("no address register"), "{error}");
-            assert!(writes.is_empty(), "{controller:?} wrote a register");
-            assert!(port.reads().is_empty(), "{controller:?} read the part");
         }
         assert_eq!(
-            refused, 1,
-            "one block has neither an address register nor a page number in its control register"
+            by_first_word, 1,
+            "one block erases by the page's first word"
         );
     }
 
@@ -3400,13 +3609,25 @@ mod family_tests {
     #[test]
     fn the_start_bit_is_not_the_same_on_every_controller() {
         assert_eq!(Stm32Controller::F1.start_bit(), 1 << 6);
-        assert_eq!(Stm32Controller::Lx.start_bit(), 1 << 6);
+        // Lx starts the erase with the write of zero to the page's first word
+        // (`stm32lx.c:1236`), not with a control bit.
+        assert_eq!(Stm32Controller::Lx.start_bit(), 0);
+        assert!(Stm32Controller::Lx.erases_by_first_word());
         assert_eq!(Stm32Controller::F2.start_bit(), 1 << 16);
         assert_eq!(Stm32Controller::L4.start_bit(), 1 << 16);
         // H7 encodes the whole control word per part; a fixed bit here would be
         // an invention.
         assert_eq!(Stm32Controller::H7.start_bit(), 0);
         assert!(Stm32Controller::H7.encodes_control_per_part());
+        // Only the Lx block starts an erase with the page word.
+        for controller in [
+            Stm32Controller::F1,
+            Stm32Controller::F2,
+            Stm32Controller::L4,
+            Stm32Controller::H7,
+        ] {
+            assert!(!controller.erases_by_first_word(), "{controller:?}");
+        }
     }
 
     #[test]
@@ -3449,12 +3670,14 @@ mod family_tests {
     #[test]
     fn the_lock_bit_is_not_the_same_on_every_controller() {
         // stm32f1x.c:71 LOCK bit 7, stm32f2x.c:150 and stm32l4x.h:35 bit 31,
-        // stm32lx.c:46 and stm32h7x.c:78 bit 0. Bit 7 is part of a sector
-        // number on the blocks that take one in the control register, so a
-        // fixed position there would read a locked part as unlocked.
+        // stm32h7x.c:78 bit 0. The Lx block has two locks, PELOCK at bit 0 and
+        // PRGLOCK at bit 1 (stm32lx.c:46-47): the program memory opens only when
+        // both are clear (:1108, :1128). Bit 7 is part of a sector number on the
+        // blocks that take one in the control register, so a fixed position
+        // there would read a locked part as unlocked.
         assert_eq!(Stm32Controller::F1.lock_bit(), 1 << 7);
         assert_eq!(Stm32Controller::F2.lock_bit(), 1 << 31);
-        assert_eq!(Stm32Controller::Lx.lock_bit(), 1 << 0);
+        assert_eq!(Stm32Controller::Lx.lock_bit(), (1 << 0) | (1 << 1));
         assert_eq!(Stm32Controller::L4.lock_bit(), 1 << 31);
         assert_eq!(Stm32Controller::H7.lock_bit(), 1 << 0);
     }
