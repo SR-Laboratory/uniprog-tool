@@ -126,6 +126,11 @@ pub struct FlashFamily {
     pub controller: u8,
     /// Base of the flash register block.
     pub regs_base: u32,
+    /// How many banks the part presents: one, or two.
+    pub banks: u32,
+    /// Bytes added to `regs_base` to reach the second bank's registers, or zero
+    /// for a part whose banks share one block.
+    pub regs_base_dual_offset: u32,
     /// Bytes written per programming step.
     pub block: u32,
     /// Status bits that are set while the controller is working.
@@ -164,6 +169,8 @@ impl FlashFamily {
         json!({
             "controller": self.controller,
             "regs_base": self.regs_base,
+            "banks": self.banks,
+            "regs_base_dual_offset": self.regs_base_dual_offset,
             "block": self.block,
             "sr_bsy_mask": self.sr_bsy_mask,
             "sr_error_mask": self.sr_error_mask,
@@ -876,6 +883,8 @@ mod tests {
         let family = FlashFamily {
             controller: 0,
             regs_base: 0x4002_2000,
+            banks: 1,
+            regs_base_dual_offset: 0,
             block: 2,
             sr_bsy_mask: 1,
             sr_error_mask: 0x14,

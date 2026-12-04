@@ -45,6 +45,14 @@ pub struct FamilyRecord {
     pub page: u32,
     pub page_dual: u32,
     pub regs_base: u32,
+    /// Bytes added to `regs_base` to reach the second bank's register block.
+    ///
+    /// Zero for a family whose banks share one block, which is every family
+    /// that names its second bank with a control bit. A part whose banks have a
+    /// block each carries the distance between the two here, and the operation
+    /// path refuses an address in the second bank of a family that names
+    /// neither.
+    pub regs_base_dual_offset: u8,
     pub size_reg: u32,
     pub block: u16,
     /// Status bits that are set while the controller is working.
@@ -244,6 +252,7 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
             page: word(20),
             page_dual: word(24),
             regs_base: word(28),
+            regs_base_dual_offset: file[at + 19],
             size_reg: word(32),
             block: u16::from_le_bytes([file[at + 36], file[at + 37]]),
             sr_bsy_mask,
@@ -1936,6 +1945,7 @@ mod family_table_tests {
             raw[16] = record.controller;
             raw[17] = record.flags;
             raw[18] = u8::from(!record.sector_uniform);
+            raw[19] = record.regs_base_dual_offset;
             raw[20..24].copy_from_slice(&record.page.to_le_bytes());
             raw[24..28].copy_from_slice(&record.page_dual.to_le_bytes());
             raw[28..32].copy_from_slice(&record.regs_base.to_le_bytes());
@@ -1957,6 +1967,7 @@ mod family_table_tests {
             page: 131_072,
             page_dual: 65_536,
             regs_base: 0x5200_2000,
+            regs_base_dual_offset: 0x40,
             size_reg: 0x1FF1_E880,
             block: 32,
             sr_bsy_mask: 0x0000_0004,
@@ -1982,6 +1993,8 @@ mod family_table_tests {
         assert!(parsed[0].quad_word());
         assert!(parsed[0].two_banks());
         assert!(!parsed[0].banks_at_run_time());
+        // The second block's distance travels in the record's spare byte.
+        assert_eq!(parsed[0].regs_base_dual_offset, 0x40);
     }
 
     #[test]
@@ -2169,6 +2182,7 @@ mod family_completeness_tests {
             page: 1024,
             page_dual: 1024,
             regs_base: 0x4002_2000,
+            regs_base_dual_offset: 0,
             size_reg: 0x1FFF_7E0A,
             block: 2,
             sr_bsy_mask: 0x0000_0001,

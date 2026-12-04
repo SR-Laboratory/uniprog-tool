@@ -1652,6 +1652,8 @@ fn sidecar_family(record: &chiplib::FamilyRecord) -> upt_hal::FlashFamily {
     upt_hal::FlashFamily {
         controller: record.controller,
         regs_base: record.regs_base,
+        banks: if record.two_banks() { 2 } else { 1 },
+        regs_base_dual_offset: u32::from(record.regs_base_dual_offset),
         block: u32::from(record.block),
         sr_bsy_mask: record.sr_bsy_mask,
         sr_error_mask: record.sr_error_mask,
@@ -1801,6 +1803,7 @@ mod flash_route_tests {
             page: 16384,
             page_dual: 16384,
             regs_base: 0x4002_3C00,
+            regs_base_dual_offset: 0,
             size_reg: 0x1FFF_7A22,
             block: 2,
             sr_bsy_mask: 0x0001_0000,

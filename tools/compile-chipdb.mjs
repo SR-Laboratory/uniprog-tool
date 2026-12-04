@@ -79,6 +79,17 @@ const familyMissing = (entry) => {
   if (entry.page_source !== undefined && !['family', 'model'].includes(entry.page_source)) {
     missing.push('page_source(=family|model)')
   }
+  // A second register block is a byte above the first one's base in the record,
+  // so a family that names a wider offset describes a block the reader would
+  // truncate. It also only means something on a part with two banks: with one
+  // there is no second block for it to move.
+  if (entry.regs_base_dual_offset !== undefined) {
+    const offset = Number(entry.regs_base_dual_offset)
+    if (!Number.isInteger(offset) || offset <= 0 || offset > 0xff) {
+      missing.push('regs_base_dual_offset(=1..255)')
+    }
+    if (Number(entry.banks ?? 1) < 2) missing.push('banks(>=2 with regs_base_dual_offset)')
+  }
   return missing
 }
 const requireFamilies = process.argv.includes('--require-families')
@@ -203,6 +214,7 @@ function collectEntries() {
           page: Number(entry.page ?? 0),
           pageDual: Number(entry.page_dual ?? entry.page ?? 0),
           regsBase: Number(entry.regs_base ?? 0),
+          regsBaseDualOffset: Number(entry.regs_base_dual_offset ?? 0),
           sizeReg: Number(entry.size_reg ?? 0),
           block: Number(entry.block ?? 0),
           srBsyMask: Number(entry.sr_bsy_mask ?? 0),
@@ -285,6 +297,9 @@ function encodeFamilies(families) {
     records.writeUInt32LE((family.regsBase ?? 0) >>> 0, at + 28)
     records.writeUInt32LE((family.sizeReg ?? 0) >>> 0, at + 32)
     records.writeUInt16LE((family.block ?? 0) >>> 0, at + 36)
+    // The record's other spare byte: how far the second bank's register block
+    // sits above the first one's, zero for a part whose banks share a block.
+    records.writeUInt8((family.regsBaseDualOffset ?? 0) & 0xff, at + 19)
     const maskAt = index * MASK_ENTRY_SIZE
     masks.writeUInt32LE((family.srBsyMask ?? 0) >>> 0, maskAt)
     masks.writeUInt32LE((family.srErrorMask ?? 0) >>> 0, maskAt + 4)

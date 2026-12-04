@@ -606,6 +606,8 @@ fn decode_page_size(op: &Value) -> Result<usize, String> {
 /// "family": {
 ///   "controller": 0,
 ///   "regs_base": 1073872896,
+///   "banks": 2,
+///   "regs_base_dual_offset": 64,
 ///   "block": 2,
 ///   "sr_bsy_mask": 1,
 ///   "sr_error_mask": 20,
@@ -690,6 +692,8 @@ fn decode_family(op: &Value) -> Result<Option<upt_devices::stm32_flash::FlashFam
         .with_banks(upt_devices::stm32_flash::FamilyBanks {
             page_single: number("page").unwrap_or(0),
             page_dual: number("page_dual").unwrap_or(0),
+            banks: number("banks").unwrap_or(1),
+            regs_base_dual_offset: number("regs_base_dual_offset").unwrap_or(0),
             size_reg: number("size_reg").unwrap_or(0),
             max_capacity_kb: number("max_flash_kb").unwrap_or(0),
             option,
@@ -893,6 +897,18 @@ fn handle_swd_erase_internal(
         None => None,
     };
     flash.set_erase_geometry(geometry);
+    // The part's second bank, when it has one: its registers either sit in a
+    // block of their own or the bank is named by a control bit of the erase. A
+    // description that says neither is refused at the first address inside that
+    // bank rather than driven through the first bank's registers.
+    let second_bank = match family {
+        Some(family) => match family.second_bank() {
+            Ok(second) => second,
+            Err(error) => return error_response(id, INVALID_PARAMS, error.to_string()),
+        },
+        None => None,
+    };
+    flash.set_second_bank(second_bank);
     match flash.erase_range(address, length, &mut |_, _| {}) {
         Ok(()) => success_response(id, json!({ "erased": length })),
         Err(error) => swd_error(id, "erase", error),
@@ -946,6 +962,17 @@ fn handle_swd_program_internal(
         let mut flash =
             upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
         flash.set_program_width(program_width);
+        // Same rule as the erase: a part with a second bank is driven through
+        // that bank's own block, and a part whose second bank nothing names is
+        // refused at an address inside it.
+        let second_bank = match family {
+            Some(family) => match family.second_bank() {
+                Ok(second) => second,
+                Err(error) => return error_response(id, INVALID_PARAMS, error.to_string()),
+            },
+            None => None,
+        };
+        flash.set_second_bank(second_bank);
         flash.program_via_core(address, &bytes, &mut |_, _| {})
     };
 

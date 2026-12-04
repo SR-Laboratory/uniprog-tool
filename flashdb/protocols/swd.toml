@@ -41,6 +41,11 @@ flash_size_virtual = true
 #              the compile refuses an entry where it is not eight times `page`
 # size_reg     flash capacity register for this family
 # regs_base    flash controller registers
+# regs_base_dual_offset
+#              bytes added to regs_base to reach the second bank's registers, on
+#              a part whose banks have a block each; absent when the banks share
+#              one block, which is every family that names its bank with a
+#              control bit
 #
 # The four masks below describe how the family's flash controller reports and
 # starts an operation. They differ between families on the same controller, so
@@ -431,7 +436,8 @@ regs_base          = 0x40022000
 page_source        = "model"
 program            = "halfword"
 erase              = "page"
-banks              = 1
+banks              = 2
+regs_base_dual_offset = 0x40
 block              = 2
 sector_map         = "uniform"
 sr_bsy_mask        = 0x00000000
@@ -441,6 +447,7 @@ cr_mass_erase      = 0x00000004
 verified_on_hardware = false
 device_id = 0x430
 name = "STM32F10x (XL density)"
+max_flash_kb = 1024
 size_reg = 0x1FFFF7E0
 source = "stm32f1x.c (F0 / F1 / F3)"
 
