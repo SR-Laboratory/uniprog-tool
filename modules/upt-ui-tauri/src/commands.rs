@@ -1372,10 +1372,30 @@ fn read_id_sources(
                 page: chip.page,
             })
             .collect();
-        return Some(((*hint).to_string(), candidate, models));
+        // The register block a family is programmed through is a property of the
+        // family, and the library carries it: every part that answers with this
+        // device id reports its series. Taking it from there lets the route
+        // refuse a family whose controller has not been described, instead of
+        // programming it through the one register block that has been.
+        let family = agreed_series(&parts).unwrap_or_else(|| (*hint).to_string());
+        return Some((family, candidate, models));
     }
 
     None
+}
+
+/// The series every part sharing this device id reports, when they agree.
+///
+/// None means the parts disagree or none of them says, and the caller keeps the
+/// generic hint, which the route treats as not described yet.
+fn agreed_series(parts: &[chiplib::ChipInfo]) -> Option<String> {
+    let mut series = parts.iter().filter_map(|chip| chip.attr("series"));
+    let first = series.next()?;
+    if series.all(|other| other == first) {
+        Some(first.to_string())
+    } else {
+        None
+    }
 }
 
 /// Read a run of flash over the debug port.
@@ -1581,7 +1601,11 @@ enum FlashRoute {
 }
 
 fn flash_route(family: &str) -> FlashRoute {
-    if family.starts_with("STM32") {
+    // Only the F1 controller's register block has been described. This is what
+    // keeps every other family from being programmed through it: a part whose
+    // family is unknown or not yet described is refused rather than written to
+    // the wrong registers.
+    if family.starts_with("STM32F1") {
         return FlashRoute::Internal;
     }
     // PARKED-UNTIL: a transport for the external route has been debugged on a
@@ -1661,7 +1685,10 @@ mod flash_route_tests {
     fn only_the_internal_controller_route_is_open() {
         // The one family whose controller layout has been checked against a
         // reference and exercised on a part.
-        assert_eq!(flash_route("STM32"), FlashRoute::Internal);
+        // The generic hint means the family was never established, so the
+        // registers that would be written are not known either.
+        assert_eq!(flash_route("STM32"), FlashRoute::ExternalParked);
+        assert_eq!(flash_route("STM32F4xx"), FlashRoute::ExternalParked);
         assert_eq!(flash_route("STM32F1"), FlashRoute::Internal);
 
         // Everything else refuses. The RP2 parts are parked because their flash

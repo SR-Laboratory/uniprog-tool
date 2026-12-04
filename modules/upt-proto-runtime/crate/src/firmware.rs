@@ -46,7 +46,7 @@ pub fn load_firmware_file(path: &str) -> Result<(Vec<u8>, &'static str), String>
         .unwrap_or_default();
 
     if IHEX_EXTENSIONS.contains(&ext.as_str()) {
-        return parse_intel_hex(&raw).map(|(bytes, wrapped)| (bytes, hex_format(wrapped)));
+        return parse_intel_hex(&raw).map(|(bytes, report)| (bytes, hex_format(report)));
     }
     if SREC_EXTENSIONS.contains(&ext.as_str()) {
         return parse_srec(&raw).map(|bytes| (bytes, "Motorola S-record"));
@@ -68,7 +68,7 @@ pub fn load_firmware_file(path: &str) -> Result<(Vec<u8>, &'static str), String>
         return parse_uf2(&raw).map(|bytes| (bytes, "UF2"));
     }
     if looks_like_intel_hex(&raw) {
-        return parse_intel_hex(&raw).map(|(bytes, wrapped)| (bytes, hex_format(wrapped)));
+        return parse_intel_hex(&raw).map(|(bytes, report)| (bytes, hex_format(report)));
     }
     if looks_like_srec(&raw) {
         // A raw image can theoretically start with `S` followed by a digit;
@@ -80,13 +80,25 @@ pub fn load_firmware_file(path: &str) -> Result<(Vec<u8>, &'static str), String>
     Ok((raw, "原始镜像"))
 }
 
-fn hex_format(wrapped: bool) -> &'static str {
-    if wrapped {
+/// What the reader noticed about a file beyond its bytes.
+#[derive(Debug, Clone, Copy, Default)]
+struct HexReport {
+    /// The address restarted instead of carrying an extended-address record.
+    wrapped: bool,
+    /// The file ended without an end-of-file record, so it may be truncated.
+    missing_eof: bool,
+}
+
+fn hex_format(report: HexReport) -> &'static str {
+    match (report.wrapped, report.missing_eof) {
         // The name travels to the log, so this is where a picture the producer
         // built by restarting the address at every 64 KiB announces itself.
-        "Intel HEX（地址回卷，已按连续镜像拼接）"
-    } else {
-        "Intel HEX"
+        (true, true) => "Intel HEX（地址回卷，已按连续镜像拼接；缺少 EOF 记录）",
+        (true, false) => "Intel HEX（地址回卷，已按连续镜像拼接）",
+        // Not an error: some producers leave the record out. Worth saying, since
+        // a file that was cut short looks the same.
+        (false, true) => "Intel HEX（缺少 EOF 记录）",
+        (false, false) => "Intel HEX",
     }
 }
 
@@ -135,7 +147,7 @@ fn looks_like_intel_hex(data: &[u8]) -> bool {
     trim_ascii(data).first() == Some(&b':')
 }
 
-fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
+fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, HexReport), String> {
     // Records are collected first and placed afterwards. The image's origin is
     // the lowest address in the file, which is only known once every record has
     // been read: a file that states an absolute base would otherwise have to be
@@ -274,7 +286,13 @@ fn parse_intel_hex(data: &[u8]) -> Result<(Vec<u8>, bool), String> {
         let at = (address - origin) as usize;
         image[at..at + bytes.len()].copy_from_slice(&bytes);
     }
-    Ok((image, wrapped))
+    Ok((
+        image,
+        HexReport {
+            wrapped,
+            missing_eof: !saw_eof,
+        },
+    ))
 }
 
 // ────────────────────────── Motorola S-record ──────────────────────────
@@ -488,12 +506,12 @@ mod tests {
         text.push_str(":020000040001F9\n"); // linear base 0x00010000
         text.push_str(&write_record(&[0x12, 0x34], 0x0100, 0x00));
         text.push_str(":00000001FF\n");
-        let (image, wrapped) = parse_intel_hex(text.as_bytes()).unwrap();
+        let (image, report) = parse_intel_hex(text.as_bytes()).unwrap();
         // The image begins at its lowest data address. The programming base comes
         // from the part, so any leading padding would shift every byte.
         assert_eq!(image.len(), 2);
         assert_eq!([image[0], image[1]], [0x12, 0x34]);
-        assert!(!wrapped, "an explicit base is not a wrap");
+        assert!(!report.wrapped, "an explicit base is not a wrap");
     }
 
     #[test]
@@ -508,8 +526,8 @@ mod tests {
         text.push_str(&write_record(&[0x11, 0x22], 0x0000, 0x00));
         text.push_str(":00000001FF\n");
 
-        let (image, wrapped) = parse_intel_hex(text.as_bytes()).unwrap();
-        assert!(wrapped);
+        let (image, report) = parse_intel_hex(text.as_bytes()).unwrap();
+        assert!(report.wrapped);
         assert_eq!(image.len(), 0x10000 + 2);
         assert_eq!([image[0], image[1]], [0xAA, 0xBB]);
         assert_eq!([image[0xFFFE], image[0xFFFF]], [0xCC, 0xDD]);
@@ -525,8 +543,8 @@ mod tests {
         text.push_str(&write_record(&[0xBB], 0x0000, 0x00));
         text.push_str(":00000001FF\n");
 
-        let (image, wrapped) = parse_intel_hex(text.as_bytes()).unwrap();
-        assert!(!wrapped, "descending records are not a wrap");
+        let (image, report) = parse_intel_hex(text.as_bytes()).unwrap();
+        assert!(!report.wrapped, "descending records are not a wrap");
         assert_eq!(image.len(), 0x2001);
         assert_eq!(image[0x0000], 0xBB);
         assert_eq!(image[0x2000], 0xAA);
@@ -543,6 +561,18 @@ mod tests {
         let (image, _) = parse_intel_hex(text.as_bytes()).unwrap();
         assert_eq!(image.len(), 2);
         assert_eq!([image[0], image[1]], [0x12, 0x34]);
+    }
+
+    #[test]
+    fn intel_hex_says_so_when_the_end_record_is_missing() {
+        // Not an error -- some producers leave the record out -- but a file cut
+        // short looks exactly the same, so the caller is told which it is.
+        let text = write_record(&[0xAA, 0xBB], 0x0000, 0x00);
+        let (image, report) = parse_intel_hex(text.as_bytes()).unwrap();
+        assert_eq!(image.len(), 2);
+        assert!(report.missing_eof);
+        assert!(!report.wrapped);
+        assert_eq!(hex_format(report), "Intel HEX（缺少 EOF 记录）");
     }
 
     #[test]
@@ -637,7 +667,7 @@ mod tests {
         assert_eq!(format, "原始镜像");
 
         let hex_path = dir.join("fw.HEX");
-        std::fs::write(&hex_path, ":01000000AA55\n").unwrap();
+        std::fs::write(&hex_path, ":01000000AA55\n:00000001FF\n").unwrap();
         let (bytes, format) = load_firmware_file(hex_path.to_str().unwrap()).unwrap();
         assert_eq!(bytes, vec![0xAA]);
         assert_eq!(format, "Intel HEX");
@@ -676,7 +706,7 @@ mod tests {
         // An unknown extension is still sniffed, so the dialog's "All files"
         // fallback keeps decoding renamed containers.
         let sniffed = dir.join("colon.dat");
-        std::fs::write(&sniffed, ":01000000AA55\n").unwrap();
+        std::fs::write(&sniffed, ":01000000AA55\n:00000001FF\n").unwrap();
         let (bytes, format) = load_firmware_file(sniffed.to_str().unwrap()).unwrap();
         assert_eq!(bytes, vec![0xAA]);
         assert_eq!(format, "Intel HEX");

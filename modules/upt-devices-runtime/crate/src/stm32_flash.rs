@@ -340,6 +340,23 @@ impl<'a> InternalFlash<'a> {
             progress(offset, data.len());
         }
 
+        // Something has to confirm the part actually ran the routine. Releasing a
+        // core that never left halt leaves the status looking settled, and the
+        // halfword is then silently lost; the first one is read back as proof.
+        let first = u32::from(u16::from_le_bytes([data[0], data[1]]));
+        let observed = self.port.read(address & !3)?;
+        let landed = if address & 2 == 0 {
+            observed & 0xFFFF
+        } else {
+            observed >> 16
+        };
+        if landed != first {
+            return Err(SwdError::new(
+                "routine",
+                format!("halfword not written: wanted 0x{first:04X}, read 0x{landed:04X}"),
+            ));
+        }
+
         self.port.write(self.registers.control, 0)?;
         Ok(())
     }
@@ -385,6 +402,10 @@ mod tests {
         /// What the vector table's first word reports. An erased part answers
         /// `0xFFFFFFFF`; a programmed one answers its initial stack pointer.
         initial_sp: Rc<RefCell<u32>>,
+        /// What the routine's store has put into flash.
+        memory: Rc<RefCell<std::collections::HashMap<u32, u32>>>,
+        /// When set, letting the core go does not run the routine.
+        core_stuck: Rc<RefCell<bool>>,
     }
 
     impl FakePort {
@@ -396,6 +417,8 @@ mod tests {
             let lock_clears = Rc::clone(&self.lock_clears);
             let locked = Rc::clone(&self.locked);
             let initial_sp = Rc::clone(&self.initial_sp);
+            let memory = Rc::clone(&self.memory);
+            let core_stuck = Rc::clone(&self.core_stuck);
             let registers = FlashRegisters::f1();
 
             let mut port = FakeAccess {
@@ -406,6 +429,11 @@ mod tests {
                 lock_clears,
                 locked,
                 initial_sp,
+                memory,
+                core_stuck,
+                pending: 0,
+                arg_address: 0,
+                arg_value: 0,
                 registers,
             };
             let mut flash = InternalFlash::new(&mut port, registers, 1024);
@@ -423,6 +451,11 @@ mod tests {
         lock_clears: Rc<RefCell<bool>>,
         locked: Rc<RefCell<bool>>,
         initial_sp: Rc<RefCell<u32>>,
+        memory: Rc<RefCell<std::collections::HashMap<u32, u32>>>,
+        core_stuck: Rc<RefCell<bool>>,
+        pending: u32,
+        arg_address: u32,
+        arg_value: u32,
         registers: FlashRegisters,
     }
 
@@ -446,6 +479,9 @@ mod tests {
                 let locked = self.locked.borrow();
                 return Ok(if *locked { CONTROL_LOCK } else { 0 });
             }
+            if let Some(word) = self.memory.borrow().get(&address) {
+                return Ok(*word);
+            }
             if address == 0x0800_0000 {
                 return Ok(*self.initial_sp.borrow());
             }
@@ -459,6 +495,31 @@ mod tests {
                 if value == KEY2 {
                     *self.locked.borrow_mut() = false;
                 }
+            }
+            // The routine the core is handed is `STRH R1,[R0]; BKPT 0`. Remember
+            // its two arguments and apply the store when the core is let go, so a
+            // test can tell "the routine ran" from "it never did".
+            if address == DCRDR {
+                self.pending = value;
+            } else if address == DCRSR {
+                if value == DCRSR_WRITE | u32::from(CORE_R0) {
+                    self.arg_address = self.pending;
+                } else if value == DCRSR_WRITE | u32::from(CORE_R1) {
+                    self.arg_value = self.pending;
+                }
+            } else if address == DHCSR
+                && value & crate::target::DHCSR_HALT == 0
+                && !*self.core_stuck.borrow()
+            {
+                let at = self.arg_address & !3;
+                let mut memory = self.memory.borrow_mut();
+                let word = *memory.get(&at).unwrap_or(&0xFFFF_FFFF);
+                let word = if self.arg_address & 2 == 0 {
+                    (word & 0xFFFF_0000) | (self.arg_value & 0xFFFF)
+                } else {
+                    (word & 0x0000_FFFF) | ((self.arg_value & 0xFFFF) << 16)
+                };
+                memory.insert(at, word);
             }
             Ok(())
         }
@@ -504,6 +565,18 @@ mod tests {
             .windows(2)
             .find(|pair| pair[1].0 == DCRSR && pair[1].1 == DCRSR_WRITE | u32::from(CORE_PC))
             .map(|pair| pair[0].1)
+    }
+
+    #[test]
+    fn a_core_that_never_runs_is_reported_instead_of_losing_the_write() {
+        let port = FakePort::default();
+        // An erased part, and a core that does not leave halt when it is let go.
+        *port.initial_sp.borrow_mut() = 0xFFFF_FFFF;
+        *port.core_stuck.borrow_mut() = true;
+        let (outcome, _) =
+            port.run(|flash| flash.program_via_core(0x0800_0000, &[0x11, 0x22], &mut |_, _| {}));
+        let error = outcome.expect_err("a halfword that never landed must be reported");
+        assert!(error.detail.contains("halfword not written"), "{error}");
     }
 
     #[test]
@@ -653,6 +726,11 @@ mod tests {
             lock_clears: Rc::clone(&state.lock_clears),
             locked: Rc::clone(&state.locked),
             initial_sp: Rc::clone(&state.initial_sp),
+            memory: Rc::clone(&state.memory),
+            core_stuck: Rc::clone(&state.core_stuck),
+            pending: 0,
+            arg_address: 0,
+            arg_value: 0,
             registers,
         };
         let mut flash = InternalFlash::new(&mut port, registers, 0);
