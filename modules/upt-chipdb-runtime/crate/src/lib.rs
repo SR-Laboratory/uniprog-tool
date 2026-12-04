@@ -45,6 +45,36 @@ impl FamilyRecord {
         self.flags & 0b0100 != 0
     }
 
+    /// Fields a flash operation needs but this record does not carry.
+    ///
+    /// An entry can be present and still be unusable: a value of zero means the
+    /// build did not have it, which is why routing must ask this rather than
+    /// whether the record exists.
+    pub fn missing_fields(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if self.regs_base == 0 {
+            missing.push("regs_base");
+        }
+        if self.size_reg == 0 {
+            missing.push("size_reg");
+        }
+        if self.page == 0 {
+            missing.push("page");
+        }
+        if self.block == 0 {
+            missing.push("block");
+        }
+        if self.controller == 0xff {
+            missing.push("controller");
+        }
+        missing
+    }
+
+    /// Whether this record describes enough to act on.
+    pub fn is_complete(&self) -> bool {
+        self.missing_fields().is_empty()
+    }
+
     /// Whether the erase unit comes from the part's own entry.
     pub fn page_per_model(&self) -> bool {
         self.flags & 0b1000 != 0
@@ -1760,5 +1790,49 @@ mod family_table_tests {
         assert!(find_family(&families, "450").is_some());
         assert!(find_family(&families, "0451").is_none());
         assert!(find_family(&families, "480").is_none());
+    }
+}
+
+#[cfg(test)]
+mod family_completeness_tests {
+    use super::*;
+
+    fn complete() -> FamilyRecord {
+        FamilyRecord {
+            device_id: "414".into(),
+            controller: 0,
+            flags: 8,
+            page: 1024,
+            page_dual: 1024,
+            regs_base: 0x4002_2000,
+            size_reg: 0x1FFF_7E0A,
+            block: 2,
+        }
+    }
+
+    #[test]
+    fn a_filled_record_has_nothing_missing() {
+        assert!(complete().is_complete());
+        assert!(complete().missing_fields().is_empty());
+    }
+
+    #[test]
+    fn an_empty_field_is_named_rather_than_assumed() {
+        // A zero is what the compiler writes when the source did not carry the
+        // value, so it has to read as missing and not as a plausible number.
+        let mut record = complete();
+        record.regs_base = 0;
+        record.block = 0;
+        let missing = record.missing_fields();
+        assert!(missing.contains(&"regs_base"), "{missing:?}");
+        assert!(missing.contains(&"block"), "{missing:?}");
+        assert!(!record.is_complete());
+    }
+
+    #[test]
+    fn an_unset_controller_is_missing_rather_than_written_as_f1() {
+        let mut record = complete();
+        record.controller = 0xff;
+        assert!(record.missing_fields().contains(&"controller"));
     }
 }
