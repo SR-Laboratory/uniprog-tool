@@ -50,6 +50,14 @@ path = "examples/swd_batch_sweep.rs"
 name = "swd_flash_cycle"
 path = "examples/swd_flash_cycle.rs"
 
+# Drives every family's erase and program path against a model of the part, so
+# the mechanisms can be exercised without an adapter. Not destructive, and
+# touches no hardware: it reads the family table and answers at the addresses
+# each family names.
+[[example]]
+name = "flash_model_check"
+path = "examples/flash_model_check.rs"
+
 [features]
 default = []
 hal-dll = []

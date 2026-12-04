@@ -722,6 +722,17 @@ impl Chiplib {
         find_family(&self.families, device_id)
     }
 
+    /// Every family the library carries, in the order the table holds them.
+    ///
+    /// Looking a family up answers "what is this part?"; walking the table
+    /// answers "what does this build describe?", which is a different question
+    /// and the one a check over the whole table asks. A library written before
+    /// the table existed carries none, and the slice is then empty rather than
+    /// an error.
+    pub fn families(&self) -> &[FamilyRecord] {
+        &self.families
+    }
+
     pub fn find_all_by_id(&self, id_str: &str) -> Vec<ChipInfo> {
         let mut key = [0u8; MAX_ID_LEN];
         let src = id_str.as_bytes();

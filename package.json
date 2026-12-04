@@ -26,6 +26,7 @@
     "verify:libusb": "node tools/verify.mjs --profile desktop-tauri-libusb",
     "verify:dll": "node tools/verify.mjs --profile desktop-tauri-dll",
     "verify:slint": "node tools/verify.mjs --profile desktop-slint-libusb",
+    "verify:flash-models": "node tools/verify-flash-models.mjs",
     "package": "node tools/package.mjs",
     "package:libusb": "node tools/package.mjs --profile desktop-tauri-libusb",
     "package:dll": "node tools/package.mjs --profile desktop-tauri-dll",
