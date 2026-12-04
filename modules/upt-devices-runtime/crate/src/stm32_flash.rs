@@ -39,6 +39,9 @@ pub struct FlashRegisters {
     /// them is the start bit, so encoding a page there starts an erase of
     /// whatever the address register happens to hold.
     pub page_in_control: bool,
+    /// Bit that starts an erase. Not the same on every controller: 6 on the older
+    /// ones and 16 on the F2/F4/F7 block, so it travels with the registers.
+    pub start_bit: u32,
 }
 
 impl FlashRegisters {
@@ -53,12 +56,16 @@ impl FlashRegisters {
             // The page is given by its address, not by a number in the control
             // register.
             page_in_control: false,
+            start_bit: CONTROL_START,
         }
     }
 }
 
 const KEY1: u32 = 0x4567_0123;
 const KEY2: u32 = 0xCDEF_89AB;
+
+/// Start bit on the older controllers, which begins an erase.
+const CONTROL_START: u32 = 1 << 6;
 
 /// Which flash controller a family carries.
 ///
@@ -174,14 +181,13 @@ impl FlashRegisters {
             address: params.regs_base + 0x14,
             second_control: None,
             page_in_control: params.controller.page_in_control(),
+            start_bit: params.controller.start_bit(),
         }
     }
 }
 
 /// Lock bit in the control register; set means the controller is locked.
 const CONTROL_LOCK: u32 = 1 << 7;
-/// Start bit, which begins an erase.
-const CONTROL_START: u32 = 1 << 6;
 /// Page erase select.
 const CONTROL_PAGE_ERASE: u32 = 1 << 1;
 /// Program select.
@@ -242,6 +248,10 @@ pub struct InternalFlash<'a> {
     port: &'a mut dyn TargetAccess,
     registers: FlashRegisters,
     page_size: usize,
+    /// Bytes the part takes per programming step: two for a halfword controller.
+    /// A family whose step is wider than that has no routine here yet, and the
+    /// write path refuses instead of placing a halfword it would not accept.
+    program_width: usize,
 }
 
 impl<'a> InternalFlash<'a> {
@@ -254,6 +264,7 @@ impl<'a> InternalFlash<'a> {
             port,
             registers,
             page_size,
+            program_width: 2,
         }
     }
 
@@ -325,6 +336,14 @@ impl<'a> InternalFlash<'a> {
     }
 
     /// Erase the page that a flash-internal address falls in.
+    /// Tell the driver how many bytes the part takes per programming step.
+    ///
+    /// Only a halfword step has a routine here. Anything wider is recorded so the
+    /// write path can refuse by name instead of silently using the wrong one.
+    pub fn set_program_width(&mut self, width: usize) {
+        self.program_width = width;
+    }
+
     pub fn erase_page(&mut self, address: u32) -> Result<(), SwdError> {
         self.checked_page_size()?;
         self.unlocked()?;
@@ -337,7 +356,7 @@ impl<'a> InternalFlash<'a> {
         };
         self.port.write(self.registers.control, control)?;
         self.port.write(self.registers.address, address)?;
-        let control = control | CONTROL_START;
+        let control = control | self.registers.start_bit;
         self.port.write(self.registers.control, control)?;
         self.wait_end()?;
         self.port.write(self.registers.control, 0)?;
@@ -393,6 +412,15 @@ impl<'a> InternalFlash<'a> {
     ) -> Result<(), SwdError> {
         if data.is_empty() {
             return Ok(());
+        }
+        if self.program_width != 2 {
+            return Err(SwdError::new(
+                "program",
+                format!(
+                    "this family programs {} bytes per step and that routine is not written yet",
+                    self.program_width
+                ),
+            ));
         }
         // The same rule the debugger-side path applies.
         ensure_whole_halfwords("program", data)?;
@@ -499,7 +527,7 @@ impl<'a> InternalFlash<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -507,7 +535,7 @@ mod tests {
     /// A memory that records every access and can report busy or an error on
     /// the status register.
     #[derive(Clone, Default)]
-    struct FakePort {
+    pub(crate) struct FakePort {
         writes: Rc<RefCell<Vec<(u32, u32)>>>,
         reads: Rc<RefCell<Vec<u32>>>,
         /// How many status reads report busy before clearing.
@@ -527,7 +555,7 @@ mod tests {
     }
 
     impl FakePort {
-        fn run<T>(&self, script: impl FnOnce(&mut InternalFlash<'_>) -> T) -> (T, Vec<(u32, u32)>) {
+        pub(crate) fn run<T>(&self, script: impl FnOnce(&mut InternalFlash<'_>) -> T) -> (T, Vec<(u32, u32)>) {
             let writes = Rc::clone(&self.writes);
             let reads = Rc::clone(&self.reads);
             let busy = Rc::clone(&self.busy_polls);
@@ -946,5 +974,45 @@ mod family_tests {
         )
         .expect_err("controller is missing");
         assert!(error.detail.contains("controller"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod mechanism_tests {
+    use super::tests::FakePort;
+    use super::*;
+
+    fn params(controller: Stm32Controller, block: u32) -> FamilyParams {
+        FamilyParams {
+            controller,
+            regs_base: 0x4002_2000,
+            page_single: 2048,
+            page_dual: 2048,
+            size_reg: 0x1FFF_75E0,
+            block,
+        }
+    }
+
+    #[test]
+    fn the_start_bit_used_by_an_erase_comes_from_the_controller() {
+        // The register description is what the erase path reads, so this is the
+        // value that actually decides where the erase starts.
+        let f1 = FlashRegisters::from_family(&params(Stm32Controller::F1, 2));
+        let f2 = FlashRegisters::from_family(&params(Stm32Controller::F2, 2));
+        assert_eq!(f1.start_bit, 1 << 6);
+        assert_eq!(f2.start_bit, 1 << 16);
+        assert_ne!(f1.start_bit, f2.start_bit);
+    }
+
+    #[test]
+    fn a_width_that_has_no_routine_is_refused_by_name() {
+        let port = FakePort::default();
+        let (outcome, _) = port.run(|flash| {
+            flash.set_program_width(16);
+            flash.program_via_core(0x0800_0000, &[0x11, 0x22], &mut |_, _| {})
+        });
+        let error = outcome.expect_err("a wider step must not fall back to a halfword");
+        assert!(error.detail.contains("16 bytes per step"), "{error}");
+        assert!(error.detail.contains("not written yet"), "{error}");
     }
 }
