@@ -44,6 +44,15 @@ flash_size_virtual = true
 # ---------------------------------------------------------------------------
 
 [families.stm32_411]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x411
 name = "F20x/21x"
 sector_max_kb = 128
@@ -52,6 +61,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_413]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x413
 name = "F40x/41x"
 max_flash_kb = 1024
@@ -110,6 +128,15 @@ regs_base = 0x40022000
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_419]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 2
+banks_runtime      = true
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x419
 name = "F42x/43x"
 sector_max_kb = 128
@@ -118,6 +145,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_421]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x421
 name = "F446"
 sector_max_kb = 128
@@ -126,6 +162,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_423]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x423
 name = "F401xB/C"
 max_flash_kb = 256
@@ -183,6 +228,15 @@ regs_base = 0x40023C00
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_431]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x431
 name = "F411"
 sector_max_kb = 128
@@ -191,6 +245,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_433]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x433
 name = "F401xD/E"
 sector_max_kb = 128
@@ -199,6 +262,15 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_434]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 2
+banks_runtime      = true
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x434
 name = "F469/479"
 max_flash_kb = 2048
@@ -257,6 +329,15 @@ regs_base = 0x40023C00
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_441]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x441
 name = "F412"
 max_flash_kb = 512
@@ -299,6 +380,15 @@ regs_base = 0x40022000
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_449]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x449
 name = "F74x/75x"
 max_flash_kb = 1024
@@ -359,6 +449,15 @@ size_reg = 0x1FF1E880
 source = "stm32h7x.c (H7)"
 
 [families.stm32_451]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 2
+banks_runtime      = true
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x451
 name = "F76x/77x"
 max_flash_kb = 2048
@@ -368,6 +467,15 @@ size_reg = 0x1FF0F442
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_452]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x452
 name = "F72x/73x"
 max_flash_kb = 512
@@ -427,6 +535,15 @@ regs_base = 0x40022000
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_458]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x458
 name = "F410"
 max_flash_kb = 128
@@ -487,6 +604,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_463]
+controller         = "f2"
+regs_base          = 0x40023C00
+page_source        = "family"
+program            = "halfword"
+erase              = "sector"
+banks              = 1
+banks_runtime      = false
+sector_map         = "f4_pattern"
+verified_on_hardware = false
 device_id = 0x463
 name = "F413x/423x"
 max_flash_kb = 1536
