@@ -74,7 +74,6 @@ verified_on_hardware = false
 device_id = 0x410
 name = "STM32F10x (medium density)"
 size_reg = 0x1FFFF7E0
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_411]
 controller         = "f2"
@@ -96,7 +95,6 @@ sector_max_kb = 128
 page = 16384
 max_flash_kb = 1024
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_412]
 controller         = "f1"
@@ -115,7 +113,6 @@ verified_on_hardware = false
 device_id = 0x412
 name = "STM32F10x (low density)"
 size_reg = 0x1FFFF7E0
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_413]
 controller         = "f2"
@@ -137,7 +134,6 @@ max_flash_kb = 1024
 sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_414]
 controller         = "f1"
@@ -156,7 +152,6 @@ verified_on_hardware = false
 device_id = 0x414
 name = "STM32F10x (high density)"
 size_reg = 0x1FFFF7E0
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_415]
 controller         = "l4"
@@ -170,17 +165,16 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00010000
 sr_error_mask      = 0x000000FA
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
+cr_mass_erase      = 0x00008004
+  # MER1 with the second bank's MER2
 verified_on_hardware = false
 # FLASH_BKER, BIT(11): names the second bank while the page number restarts
-# (stm32l4x.h:26, cr_bker_mask at stm32l4x.c:2017, used at stm32l4x.c:1460)
 cr_bker            = 0x00000800
 device_id = 0x415
 name = "STM32L47/L48xx"
 max_flash_kb = 1024
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_416]
 controller         = "lx"
@@ -192,7 +186,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x416
 name = "STM32L1xx (Cat.1 - Low/Medium Density)"
@@ -200,7 +195,6 @@ max_flash_kb = 128
 page = 256
 size_reg = 0x1FF8004C
 regs_base = 0x40023C00
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_417]
 controller         = "lx"
@@ -212,7 +206,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x417
 name = "STM32L0xx (Cat. 3)"
@@ -220,7 +215,6 @@ max_flash_kb = 64
 page = 128
 size_reg = 0x1FF8007C
 regs_base = 0x40022000
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_418]
 controller         = "f1"
@@ -239,7 +233,6 @@ verified_on_hardware = false
 device_id = 0x418
 name = "STM32F105/107 (connectivity)"
 size_reg = 0x1FFFF7E0
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_419]
 controller         = "f2"
@@ -253,7 +246,8 @@ sector_map         = "f4_pattern"
 sr_bsy_mask        = 0x00010000
 sr_error_mask      = 0x000000F2
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER with the second bank's MER1
+cr_mass_erase      = 0x00008004
+  # MER with the second bank's MER1
 verified_on_hardware = false
 device_id = 0x419
 name = "F42x/43x"
@@ -261,18 +255,16 @@ sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
 max_flash_kb = 2048
-# OPTCR, the option word: base 0x40023C00 + 0x14 (stm32f2x.c:128, :134)
+# OPTCR, the option word: base 0x40023C00 + 0x14
 optr_reg = 0x40023C14
-# OPTCR_DB1M, bit 30 of OPTCR (stm32f2x.c:166, read at :1147)
+# OPTCR_DB1M, bit 30 of OPTCR
 optr_dual_bit = 30
 # Above 1024 KiB the part is two-bank whatever the option word says
-# (stm32f2x.c:1147, the "flash_size_in_kb > 1024" half of the condition)
 dual_above_kb = 1024
 # The second bank is named by sector number 16 and up: SNB bit 4, which lands
-# at control bit 7 through FLASH_SNB(a) = a << 3 (stm32f2x.c:633, :149, :638).
+# at control bit 7 through FLASH_SNB(a) = a << 3.
 # There is no separate bank bit in this control register.
 cr_bker = 0x00000080
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_420]
 controller         = "f1"
@@ -291,7 +283,6 @@ verified_on_hardware = false
 device_id = 0x420
 name = "STM32F100 (value line)"
 size_reg = 0x1FFFF7E0
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_421]
 controller         = "f2"
@@ -313,7 +304,6 @@ sector_max_kb = 128
 page = 16384
 max_flash_kb = 512
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_422]
 controller         = "f1"
@@ -332,7 +322,6 @@ verified_on_hardware = false
 device_id = 0x422
 name = "STM32F302/303/358"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_423]
 controller         = "f2"
@@ -354,7 +343,6 @@ max_flash_kb = 256
 sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_425]
 controller         = "lx"
@@ -366,7 +354,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x425
 name = "STM32L0xx (Cat. 2)"
@@ -374,7 +363,6 @@ max_flash_kb = 32
 page = 128
 size_reg = 0x1FF8007C
 regs_base = 0x40022000
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_427]
 controller         = "lx"
@@ -386,7 +374,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x427
 name = "STM32L1xx (Cat.3 - Medium+ Density)"
@@ -394,7 +383,6 @@ max_flash_kb = 256
 page = 256
 size_reg = 0x1FF800CC
 regs_base = 0x40023C00
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_428]
 controller         = "f1"
@@ -413,7 +401,6 @@ verified_on_hardware = false
 device_id = 0x428
 name = "STM32F100 (value line HD)"
 size_reg = 0x1FFFF7E0
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_429]
 controller         = "lx"
@@ -425,7 +412,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x429
 name = "STM32L1xx (Cat.2)"
@@ -433,7 +421,6 @@ max_flash_kb = 128
 page = 256
 size_reg = 0x1FF8004C
 regs_base = 0x40023C00
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_430]
 controller         = "f1"
@@ -454,7 +441,6 @@ device_id = 0x430
 name = "STM32F10x (XL density)"
 max_flash_kb = 1024
 size_reg = 0x1FFFF7E0
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_431]
 controller         = "f2"
@@ -476,7 +462,6 @@ sector_max_kb = 128
 page = 16384
 max_flash_kb = 512
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_432]
 controller         = "f1"
@@ -495,7 +480,6 @@ verified_on_hardware = false
 device_id = 0x432
 name = "STM32F373/378"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_433]
 controller         = "f2"
@@ -517,7 +501,6 @@ sector_max_kb = 128
 page = 16384
 max_flash_kb = 512
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_434]
 controller         = "f2"
@@ -531,7 +514,8 @@ sector_map         = "f4_pattern"
 sr_bsy_mask        = 0x00010000
 sr_error_mask      = 0x000000F2
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER with the second bank's MER1
+cr_mass_erase      = 0x00008004
+  # MER with the second bank's MER1
 verified_on_hardware = false
 device_id = 0x434
 name = "F469/479"
@@ -540,12 +524,11 @@ sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
 # The same option word and the same rule as the F42x/43x entry: one branch of
-# the reference reads both parts (stm32f2x.c:1140-1154, OPTCR at :134).
+# the reference reads both parts.
 optr_reg = 0x40023C14
 optr_dual_bit = 30
 dual_above_kb = 1024
 cr_bker = 0x00000080
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_435]
 controller         = "l4"
@@ -566,7 +549,6 @@ name = "STM32L43/L44xx"
 max_flash_kb = 256
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_436]
 controller         = "lx"
@@ -578,7 +560,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x436
 name = "STM32L1xx (Cat.4/Cat.3 - Medium+/High Density)"
@@ -586,7 +569,6 @@ max_flash_kb = 384
 page = 256
 size_reg = 0x1FF800CC
 regs_base = 0x40023C00
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_437]
 controller         = "lx"
@@ -598,7 +580,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x437
 name = "STM32L1xx (Cat.5/Cat.6)"
@@ -606,7 +589,6 @@ max_flash_kb = 512
 page = 256
 size_reg = 0x1FF800CC
 regs_base = 0x40023C00
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_438]
 controller         = "f1"
@@ -625,7 +607,6 @@ verified_on_hardware = false
 device_id = 0x438
 name = "STM32F303/328/334"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_439]
 controller         = "f1"
@@ -644,7 +625,6 @@ verified_on_hardware = false
 device_id = 0x439
 name = "STM32F301/302/318"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_440]
 controller         = "f1"
@@ -663,7 +643,6 @@ verified_on_hardware = false
 device_id = 0x440
 name = "STM32F051/058"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_441]
 controller         = "f2"
@@ -685,7 +664,6 @@ max_flash_kb = 512
 sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_442]
 controller         = "f1"
@@ -704,7 +682,6 @@ verified_on_hardware = false
 device_id = 0x442
 name = "STM32F091/098"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_443]
 controller         = "l4"
@@ -725,7 +702,6 @@ name = "STM32C01xx"
 max_flash_kb = 32
 size_reg = 0x1FFF75A0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_444]
 controller         = "f1"
@@ -744,7 +720,6 @@ verified_on_hardware = false
 device_id = 0x444
 name = "STM32F030/031/038"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_445]
 controller         = "f1"
@@ -763,7 +738,6 @@ verified_on_hardware = false
 device_id = 0x445
 name = "STM32F042/048"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_446]
 controller         = "f1"
@@ -782,7 +756,6 @@ verified_on_hardware = false
 device_id = 0x446
 name = "STM32F302/303/398"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_447]
 controller         = "lx"
@@ -794,7 +767,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x447
 name = "STM32L0xx (Cat.5)"
@@ -802,7 +776,6 @@ max_flash_kb = 192
 page = 128
 size_reg = 0x1FF8007C
 regs_base = 0x40022000
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_448]
 controller         = "f1"
@@ -821,7 +794,6 @@ verified_on_hardware = false
 device_id = 0x448
 name = "STM32F070/071/072/078"
 size_reg = 0x1FFFF7CC
-source = "stm32f1x.c (F0 / F1 / F3)"
 
 [families.stm32_449]
 controller         = "f2"
@@ -843,7 +815,6 @@ max_flash_kb = 1024
 sector_max_kb = 256
 page = 32768
 size_reg = 0x1FF0F442
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_44c]
 controller         = "l4"
@@ -864,7 +835,6 @@ name = "STM32C05xx"
 max_flash_kb = 64
 size_reg = 0x1FFF75A0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_44d]
 controller         = "l4"
@@ -885,7 +855,6 @@ name = "STM32C09xx"
 max_flash_kb = 256
 size_reg = 0x1FFF75A0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_450]
 controller         = "h7"
@@ -896,27 +865,26 @@ block              = 32
 erase              = "sector"
 banks              = 2
 # The second bank has a register block of its own, 0x100 above the first one
-# (FLASH_REG_BASE_B0/B1, stm32h7x.c:145-146, chosen by the bank's base at
+# (FLASH_REG_BASE_B0/B1, chosen by the bank's base at
 # :906-909), so the second bank is erased through that block.
 regs_base_dual_offset = 0x100
 sector_map         = "uniform"
-sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation (stm32h7x.c:104)
-sr_error_mask      = 0x07EE0000  # the error set of this block (stm32h7x.c:105-116)
-cr_page_erase      = 0x00000004  # SER, bit 2 (stm32h7x.c:80)
-cr_mass_erase      = 0x00000008  # BER, bit 3 (stm32h7x.c:81)
+sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation
+sr_error_mask      = 0x07EE0000  # the error set of this block
+cr_page_erase      = 0x00000004  # SER, bit 2
+cr_mass_erase      = 0x00000008  # BER, bit 3
 # The whole control word is built per part. This one leaves STRT where it is and
 # puts the sector number at bit 8, keeping the parallelism field
-# (stm32h7x.c:214-217).
-cr_start_bit       = 7   # STRT (stm32h7x.c:87)
-cr_page_shift      = 8   # cmd | snb << 8 (stm32h7x.c:216)
+cr_start_bit       = 7   # STRT
+cr_page_shift      = 8   # cmd | snb << 8
 cr_psize           = 0x00000030  # PSIZE_64 survives in the word (:85, :216)
 # No end-of-operation flag: a finished operation is one whose queue-busy bit has
-# cleared (stm32h7x.c:394).
+# cleared.
 cr_completion_bit  = 0
-cr_program         = 0x00000032  # PG|PSIZE_64 (stm32h7x.c:79, :85, :831)
-regs_key           = 0x04  # KEYR (stm32h7x.c:52)
-regs_status        = 0x10  # SR (stm32h7x.c:54)
-regs_control       = 0x0C  # CR (stm32h7x.c:55)
+cr_program         = 0x00000032  # PG|PSIZE_64
+regs_key           = 0x04  # KEYR
+regs_status        = 0x10  # SR
+regs_control       = 0x0C  # CR
 regs_clear         = 0x14  # ICR/CCR, where the flags are written back (:56, :414)
 verified_on_hardware = false
 device_id = 0x450
@@ -924,7 +892,6 @@ name = "STM32H74x/75x"
 max_flash_kb = 2048
 page = 131072
 size_reg = 0x1FF1E880
-source = "stm32h7x.c (H7)"
 [families.stm32_451]
 controller         = "f2"
 regs_base          = 0x40023C00
@@ -937,7 +904,8 @@ sector_map         = "f4_pattern"
 sr_bsy_mask        = 0x00010000
 sr_error_mask      = 0x000000F2
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER with the second bank's MER1
+cr_mass_erase      = 0x00008004
+  # MER with the second bank's MER1
 verified_on_hardware = false
 device_id = 0x451
 name = "F76x/77x"
@@ -945,20 +913,18 @@ max_flash_kb = 2048
 sector_max_kb = 256
 page = 32768
 # The two-bank arrangement erases in half the bytes: the largest sector is
-# halved and the smallest sector with it (stm32f2x.c:1169, :902), so the
+# halved and the smallest sector with it, so the
 # dual-bank entry names 16 KiB rather than 32.
 page_dual = 16384
 size_reg = 0x1FF0F442
-# OPTCR again (stm32f2x.c:128, :134)
+# OPTCR again
 optr_reg = 0x40023C14
 # It is OPTCR_NDBANK, bit 29, and it names the single-bank arrangement: the
-# two-bank state is the bit reading clear (stm32f2x.c:165, :1164-1171).
+# two-bank state is the bit reading clear.
 optr_dual_bit = 29
 optr_dual_bit_clear = true
 # Sector numbering 16 and up for the second bank, as on the F42x/43x entry
-# (stm32f2x.c:633, :638; FLASH_SNB at :149).
 cr_bker = 0x00000080
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_452]
 controller         = "f2"
@@ -980,7 +946,6 @@ max_flash_kb = 512
 sector_max_kb = 128
 page = 16384
 size_reg = 0x1FF07A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_453]
 controller         = "l4"
@@ -1001,7 +966,6 @@ name = "STM32C03xx"
 max_flash_kb = 32
 size_reg = 0x1FFF75A0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_456]
 controller         = "l4"
@@ -1022,7 +986,6 @@ name = "STM32G05/G06xx"
 max_flash_kb = 64
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_457]
 controller         = "lx"
@@ -1034,7 +997,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00000001
 sr_error_mask      = 0x00000F00
 cr_page_erase      = 0x00000208
-cr_mass_erase      = 0x00000208  # no whole-chip bit: the same bits, one page at a time
+cr_mass_erase      = 0x00000208
+  # no whole-chip bit: the same bits, one page at a time
 verified_on_hardware = false
 device_id = 0x457
 name = "STM32L0xx (Cat.1)"
@@ -1042,7 +1006,6 @@ max_flash_kb = 16
 page = 128
 size_reg = 0x1FF8007C
 regs_base = 0x40022000
-source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_458]
 controller         = "f2"
@@ -1064,7 +1027,6 @@ max_flash_kb = 128
 sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_460]
 controller         = "l4"
@@ -1085,7 +1047,6 @@ name = "STM32G07/G08xx"
 max_flash_kb = 128
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_461]
 controller         = "l4"
@@ -1099,17 +1060,16 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00010000
 sr_error_mask      = 0x000000FA
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
+cr_mass_erase      = 0x00008004
+  # MER1 with the second bank's MER2
 verified_on_hardware = false
 # FLASH_BKER, BIT(11): names the second bank while the page number restarts
-# (stm32l4x.h:26, cr_bker_mask at stm32l4x.c:2017, used at stm32l4x.c:1460)
 cr_bker            = 0x00000800
 device_id = 0x461
 name = "STM32L49/L4Axx"
 max_flash_kb = 1024
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_462]
 controller         = "l4"
@@ -1130,7 +1090,6 @@ name = "STM32L45/L46xx"
 max_flash_kb = 512
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_463]
 controller         = "f2"
@@ -1152,7 +1111,6 @@ max_flash_kb = 1536
 sector_max_kb = 128
 page = 16384
 size_reg = 0x1FFF7A22
-source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_464]
 controller         = "l4"
@@ -1173,7 +1131,6 @@ name = "STM32L41/L42xx"
 max_flash_kb = 128
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_466]
 controller         = "l4"
@@ -1194,7 +1151,6 @@ name = "STM32G03x/G04xx"
 max_flash_kb = 64
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_467]
 controller         = "l4"
@@ -1208,7 +1164,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00030000  # both banks, SR bit 16 and bit 17
 sr_error_mask      = 0x000000FA
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
+cr_mass_erase      = 0x00008004
+  # MER1 with the second bank's MER2
 verified_on_hardware = false
 device_id = 0x467
 name = "STM32G0B/G0Cx"
@@ -1216,14 +1173,12 @@ max_flash_kb = 512
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
 # flash_regs_base + 0x20, the offset the driver's register table gives OPTR
-# (stm32l4x.c:191; the part's base is stm32l4x.c:620, copied at :2015)
 optr_reg = 0x40022020
-# FLASH_G0_DUAL_BANK, BIT(21) (stm32l4x.h:62, tested at stm32l4x.c:2164)
+# FLASH_G0_DUAL_BANK, BIT(21)
 optr_dual_bit = 21
 # FLASH_BKER_G0, BIT(13): this family's second bank is named there rather than
-# at FLASH_BKER (stm32l4x.h:27, set at stm32l4x.c:2161, used at :1460)
+# at FLASH_BKER
 cr_bker = 0x00002000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_468]
 controller         = "l4"
@@ -1244,7 +1199,6 @@ name = "STM32G43/G44xx"
 max_flash_kb = 128
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_469]
 controller         = "l4"
@@ -1257,22 +1211,20 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00010000
 sr_error_mask      = 0x000000FA
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
+cr_mass_erase      = 0x00008004
+  # MER1 with the second bank's MER2
 verified_on_hardware = false
 page_dual          = 2048
 optr_dual_bit      = 22
 # flash_regs_base + 0x20, the offset the driver's register table gives OPTR
-# (stm32l4x.c:191, base at stm32l4x.c:2015)
 optr_reg           = 0x40022020
 # FLASH_BKER, BIT(11): names the second bank while the page number restarts
-# (stm32l4x.h:26, cr_bker_mask at stm32l4x.c:2017, used at stm32l4x.c:1460)
 cr_bker            = 0x00000800
 device_id = 0x469
 name = "STM32G47/G48xx"
 max_flash_kb = 512
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_470]
 controller         = "l4"
@@ -1285,7 +1237,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00010000
 sr_error_mask      = 0x000000FA
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
+cr_mass_erase      = 0x00008004
+  # MER1 with the second bank's MER2
 verified_on_hardware = false
 page_dual          = 4096
 optr_dual_bit      = 22
@@ -1297,7 +1250,6 @@ name = "STM32L4R/L4Sxx"
 max_flash_kb = 2048
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_471]
 controller         = "l4"
@@ -1310,7 +1262,8 @@ sector_map         = "uniform"
 sr_bsy_mask        = 0x00010000
 sr_error_mask      = 0x000000FA
 cr_page_erase      = 0x00000002
-cr_mass_erase      = 0x00008004  # MER1 with the second bank's MER2
+cr_mass_erase      = 0x00008004
+  # MER1 with the second bank's MER2
 verified_on_hardware = false
 page_dual          = 4096
 optr_dual_bit      = 22
@@ -1322,7 +1275,6 @@ name = "STM32L4P/L4Qxx"
 max_flash_kb = 1024
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_479]
 controller         = "l4"
@@ -1343,7 +1295,6 @@ name = "STM32G49/G4Axx"
 max_flash_kb = 512
 size_reg = 0x1FFF75E0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_480]
 controller         = "h7"
@@ -1354,26 +1305,26 @@ block              = 16
 erase              = "sector"
 banks              = 2
 # The second bank has a register block of its own, 0x100 above the first one
-# (FLASH_REG_BASE_B0/B1, stm32h7x.c:145-146, chosen by the bank's base at
+# (FLASH_REG_BASE_B0/B1, chosen by the bank's base at
 # :906-909), so the second bank is erased through that block.
 regs_base_dual_offset = 0x100
 sector_map         = "uniform"
-sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation (stm32h7x.c:104)
-sr_error_mask      = 0x07EE0000  # the error set of this block (stm32h7x.c:105-116)
-cr_page_erase      = 0x00000004  # SER, bit 2 (stm32h7x.c:80)
-cr_mass_erase      = 0x00000008  # BER, bit 3 (stm32h7x.c:81)
+sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation
+sr_error_mask      = 0x07EE0000  # the error set of this block
+cr_page_erase      = 0x00000004  # SER, bit 2
+cr_mass_erase      = 0x00000008  # BER, bit 3
 # This encoder masks the parallelism field out of the word and moves STRT down
-# with it, so the sector number starts at bit 6 (stm32h7x.c:219-228).
+# with it, so the sector number starts at bit 6.
 cr_start_bit       = 5   # STRT after the two bit shift (:87, :227)
-cr_page_shift      = 6   # snb << 6 (stm32h7x.c:227)
+cr_page_shift      = 6   # snb << 6
 cr_psize           = 0   # the field is masked out (:225), not carried
 # No end-of-operation flag: a finished operation is one whose queue-busy bit has
-# cleared (stm32h7x.c:394).
+# cleared.
 cr_completion_bit  = 0
 cr_program         = 0x00000002  # PG, with the parallelism field dropped (:225, :831)
-regs_key           = 0x04  # KEYR (stm32h7x.c:52)
-regs_status        = 0x10  # SR (stm32h7x.c:54)
-regs_control       = 0x0C  # CR (stm32h7x.c:55)
+regs_key           = 0x04  # KEYR
+regs_status        = 0x10  # SR
+regs_control       = 0x0C  # CR
 regs_clear         = 0x14  # ICR/CCR, where the flags are written back (:56, :414)
 verified_on_hardware = false
 device_id = 0x480
@@ -1381,7 +1332,6 @@ name = "STM32H7Ax/7Bx"
 max_flash_kb = 2048
 page = 8192
 size_reg = 0x08FFF80C
-source = "stm32h7x.c (H7)"
 
 [families.stm32_483]
 controller         = "h7"
@@ -1392,20 +1342,20 @@ block              = 32
 erase              = "sector"
 banks              = 1
 sector_map         = "uniform"
-sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation (stm32h7x.c:104)
-sr_error_mask      = 0x07EE0000  # the error set of this block (stm32h7x.c:105-116)
-cr_page_erase      = 0x00000004  # SER, bit 2 (stm32h7x.c:80)
-cr_mass_erase      = 0x00000008  # BER, bit 3 (stm32h7x.c:81)
-# One bank, and the same encoder as the H74x/75x parts (stm32h7x.c:281, :285):
+sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation
+sr_error_mask      = 0x07EE0000  # the error set of this block
+cr_page_erase      = 0x00000004  # SER, bit 2
+cr_mass_erase      = 0x00000008  # BER, bit 3
+# One bank, and the same encoder as the H74x/75x parts:
 # STRT stays at bit 7, the sector number starts at bit 8 and PSIZE survives.
-cr_start_bit       = 7   # STRT (stm32h7x.c:87)
-cr_page_shift      = 8   # cmd | snb << 8 (stm32h7x.c:216)
+cr_start_bit       = 7   # STRT
+cr_page_shift      = 8   # cmd | snb << 8
 cr_psize           = 0x00000030  # PSIZE_64 survives in the word (:85, :216)
 cr_completion_bit  = 0
-cr_program         = 0x00000032  # PG|PSIZE_64 (stm32h7x.c:79, :85, :831)
-regs_key           = 0x04  # KEYR (stm32h7x.c:52)
-regs_status        = 0x10  # SR (stm32h7x.c:54)
-regs_control       = 0x0C  # CR (stm32h7x.c:55)
+cr_program         = 0x00000032  # PG|PSIZE_64
+regs_key           = 0x04  # KEYR
+regs_status        = 0x10  # SR
+regs_control       = 0x0C  # CR
 regs_clear         = 0x14  # ICR/CCR, where the flags are written back (:56, :414)
 verified_on_hardware = false
 device_id = 0x483
@@ -1413,7 +1363,6 @@ name = "STM32H72x/73x"
 max_flash_kb = 1024
 page = 131072
 size_reg = 0x1FF1E880
-source = "stm32h7x.c (H7)"
 
 [families.stm32_485]
 controller         = "h7"
@@ -1424,22 +1373,22 @@ block              = 16
 erase              = "sector"
 banks              = 1
 sector_map         = "uniform"
-sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation (stm32h7x.c:104)
+sr_bsy_mask        = 0x00000004  # the queue-busy flag ends an operation
 sr_error_mask      = 0x1F3E0000  # the error set of this part, without EOPF
   # EOPF (bit 16) is the end-of-program flag the wait reads as completion, so it
-  # is not an error: stm32h7x.c:100, and the set it belongs to at :118-119.
-cr_page_erase      = 0x00000004  # SER, bit 2 (stm32h7x.c:80)
-cr_mass_erase      = 0x00000008  # BER, bit 3 (stm32h7x.c:81)
+  # is not an error:, and the set it belongs to at :118-119.
+cr_page_erase      = 0x00000004  # SER, bit 2
+cr_mass_erase      = 0x00000008  # BER, bit 3
 # One bank, the encoder that drops the parallelism field, and a block whose
-# registers sit elsewhere (stm32h7x.c:300, :304, :69-74).
+# registers sit elsewhere.
 cr_start_bit       = 5   # STRT after the two bit shift (:87, :227)
-cr_page_shift      = 6   # snb << 6 (stm32h7x.c:227)
+cr_page_shift      = 6   # snb << 6
 cr_psize           = 0   # the field is masked out (:225), not carried
-cr_completion_bit  = 16  # EOPF (stm32h7x.c:100), read from ISR at :379
+cr_completion_bit  = 16  # EOPF, read from ISR at :379
 cr_program         = 0x00000002  # PG, with the parallelism field dropped (:225, :831)
-regs_key           = 0x04  # KEYR (stm32h7x.c:67)
+regs_key           = 0x04  # KEYR
 regs_status        = 0x24  # ISR, which this part reports through (:74, :377-380)
-regs_control       = 0x10  # CR (stm32h7x.c:70)
+regs_control       = 0x10  # CR
 regs_clear         = 0x28  # ICR/CCR, where the flags are written back (:71, :414)
 verified_on_hardware = false
 device_id = 0x485
@@ -1447,7 +1396,6 @@ name = "STM32H7Rx/7Sx"
 max_flash_kb = 64
 page = 8192
 size_reg = 0x08FFF80C
-source = "stm32h7x.c (H7)"
 [families.stm32_493]
 controller         = "l4"
 page_source        = "family"
@@ -1467,7 +1415,6 @@ name = "STM32C071xx"
 max_flash_kb = 128
 size_reg = 0x1FFF75A0
 regs_base = 0x40022000
-source = "stm32l4x.c (L4 and folded families)"
 
 # ---------------------------------------------------------------------------
 # Parts that answer with an ST device id but are not ST.

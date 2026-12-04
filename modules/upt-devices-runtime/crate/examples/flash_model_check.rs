@@ -36,7 +36,7 @@ use upt_devices::target::{SwdError, TargetAccess};
 /// Where a part's flash starts, as the model holds it.
 const FLASH_BASE: u32 = 0x0800_0000;
 /// The two pairs of values the Lx block takes to open its control register and
-/// its program memory (`stm32lx.c:69-72`).
+/// its program memory (``).
 const LX_PE_KEY1: u32 = 0x89AB_CDEF;
 const LX_PE_KEY2: u32 = 0x0203_0405;
 const LX_PRG_KEY1: u32 = 0x8C9D_AEBF;
@@ -330,12 +330,12 @@ impl Part {
             // Where the number starts is the block's, not a fixed bit: the
             // blocks this model was written for put it at bit 3, and the H7
             // parts move it to 6 or 8 with the rest of the word
-            // (`stm32h7x.c:216`, `:227`).
+            // (``, `:227`).
             let number = (field >> registers.page_shift) & 0xFFF;
             // A part whose banks have a block each names the bank by the block
             // that armed the operation, and its number counts from that bank's
             // first sector: the two bases are how the reference selects it
-            // (`stm32h7x.c:145-146`, `:906-909`).
+            // (``, `:906-909`).
             let by_block = self.blocks.len() > 1 && self.bank_select == 0;
             let bank = if by_block {
                 index as u32
@@ -537,7 +537,7 @@ impl TargetAccess for Part {
             let block = &mut self.blocks[index];
             if registers.program_key.is_some() {
                 // The block's pair clears PELOCK and the program memory's pair
-                // clears PRGLOCK (`stm32lx.c:46-47`, `:1092-1128`).
+                // clears PRGLOCK (``, `:1092-1128`).
                 if value == LX_PE_KEY1 {
                     block.first_key = true;
                 } else if value == LX_PE_KEY2 && block.first_key {
@@ -595,7 +595,7 @@ impl TargetAccess for Part {
             // Which register takes that write is the block's: every block this
             // model described before the H7 parts clears through its status
             // register, and the H7 blocks answer at `ICR/CCR` instead
-            // (`stm32h7x.c:56`, `:71`, written at `:414`).
+            // (``, `:71`, written at `:414`).
             let block = &mut self.blocks[index];
             block.status &= !(value & (block.completion() | block.registers.error_mask));
             return Ok(());
@@ -610,7 +610,7 @@ impl TargetAccess for Part {
         }
         // A block whose erase is carried out by the page's first word starts
         // the operation with that write: the word names the page, and the value
-        // written is not what lands in the flash (`stm32lx.c:1236`).
+        // written is not what lands in the flash (``).
         if let Some(offset) = self.flash_offset(address) {
             let index = self.serving_block(address);
             if self.blocks[index].erase_armed {
