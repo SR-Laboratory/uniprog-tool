@@ -67,6 +67,17 @@ const KEY2: u32 = 0xCDEF_89AB;
 /// Start bit on the older controllers, which begins an erase.
 const CONTROL_START: u32 = 1 << 6;
 
+/// The routine that writes one quad word: `STMIA R0!, {R1-R4}` then `BKPT 0`.
+///
+/// Four registers carry the sixteen bytes, so a caller fills R1 to R4 before
+/// releasing the core, where the halfword routine needs only R1.
+///
+/// Nothing runs this yet: the write path refuses any width wider than a halfword
+/// and names it. The encoding is here so that refusal has a defined counterpart,
+/// and it must be checked against the reference manual before the refusal is
+/// lifted.
+pub const ROUTINE_QUAD_WORD: u32 = 0xBE00_C01E;
+
 /// Which flash controller a family carries.
 ///
 /// The families differ by mechanism, not by numbers: where the start bit sits,
@@ -1017,5 +1028,34 @@ mod mechanism_tests {
         let error = outcome.expect_err("a wider step must not fall back to a halfword");
         assert!(error.detail.contains("16 bytes per step"), "{error}");
         assert!(error.detail.contains("not written yet"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod quad_word_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn the_routine_is_a_store_multiple_followed_by_a_breakpoint() {
+        // Decoding rather than restating the constant: the first halfword must be
+        // STMIA with the write-back form and the register list R1..R4, and the
+        // second must be BKPT 0, which is what stops the core so the caller can
+        // see the result.
+        let first = (ROUTINE_QUAD_WORD & 0xFFFF) as u16;
+        let second = (ROUTINE_QUAD_WORD >> 16) as u16;
+        assert_eq!(first & 0xF800, 0xC000, "STMIA opcode");
+        assert_eq!((first >> 8) & 0x7, 0b000, "base register R0");
+        assert_eq!(first & 0xFF, 0b0001_1110, "register list R1..R4");
+        assert_eq!(second, 0xBE00, "BKPT 0");
+    }
+
+    #[test]
+    fn the_halfword_routine_still_writes_one_register() {
+        // The constraint the other routine would break if it were reused: STRH
+        // moves a single halfword from R1, so it cannot stand in for four words.
+        let halfword = 0xBE00_8001u32;
+        let first = (halfword & 0xFFFF) as u16;
+        assert_eq!(first & 0xF800, 0x8000, "STRH opcode");
+        assert_ne!(first & 0xF800, 0xC000, "not a store-multiple of a list");
     }
 }
