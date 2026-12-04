@@ -91,6 +91,7 @@ function stringifyTomlValue(value) {
 
 function collectEntries() {
   const familyIssues = []
+  const familyRecords = []
   const { order, sources } = readManifest()
   const entries = []
   const dataChunks = []
@@ -149,6 +150,21 @@ function collectEntries() {
         if (!name.startsWith('stm32')) continue
         const entry = families[name] ?? {}
         const missing = familyMissing(entry)
+        const record = {
+          id: Number(entry.device_id ?? 0).toString(16).toUpperCase(),
+          controller: CONTROLLER_CODE[entry.controller] ?? 0xff,
+          flags:
+            (entry.program === 'quadword' ? 1 : 0) |
+            ((entry.banks ?? 1) > 1 ? 2 : 0) |
+            (entry.banks_runtime ? 4 : 0) |
+            (entry.page_source === 'model' ? 8 : 0),
+          page: Number(entry.page ?? 0),
+          pageDual: Number(entry.page_dual ?? entry.page ?? 0),
+          regsBase: Number(entry.regs_base ?? 0),
+          sizeReg: Number(entry.size_reg ?? 0),
+          block: Number(entry.block ?? 0),
+        }
+        if (missing.length === 0) familyRecords.push(record)
         if (missing.length > 0) {
           familyIssues.push(`${relative} [families.${name}] missing ${missing.join(', ')}`)
         }
@@ -173,10 +189,39 @@ function collectEntries() {
       fail(`${familyIssues.length} family entries are incomplete; the first is: ${familyIssues[0]}`)
     }
   }
-  return { entries, dataChunks, chips }
+  return { entries, dataChunks, chips, families: familyRecords }
 }
 
-function encodeBin({ entries, dataChunks }) {
+// Family parameters are appended after the chip data and located by a footer,
+// so their presence moves no offset that already existed. A reader that stops at
+// the end of the chip data never looks there.
+const FAMILY_MAGIC = 0x4c4d4146
+const FAMILY_ENTRY_SIZE = 40
+const FOOTER_SIZE = 12
+const CONTROLLER_CODE = { f1: 0, f2: 1, lx: 2, l4: 3, h7: 4 }
+
+function encodeFamilies(families) {
+  if (families.length === 0) return Buffer.alloc(0)
+  const records = Buffer.alloc(families.length * FAMILY_ENTRY_SIZE)
+  families.forEach((family, index) => {
+    const at = index * FAMILY_ENTRY_SIZE
+    Buffer.from(String(family.id).slice(0, MAX_ID_LEN), 'utf8').copy(records, at, 0, MAX_ID_LEN)
+    records.writeUInt8(family.controller ?? 0xff, at + 16)
+    records.writeUInt8(family.flags ?? 0, at + 17)
+    records.writeUInt32LE((family.page ?? 0) >>> 0, at + 20)
+    records.writeUInt32LE((family.pageDual ?? 0) >>> 0, at + 24)
+    records.writeUInt32LE((family.regsBase ?? 0) >>> 0, at + 28)
+    records.writeUInt32LE((family.sizeReg ?? 0) >>> 0, at + 32)
+    records.writeUInt16LE((family.block ?? 0) >>> 0, at + 36)
+  })
+  const footer = Buffer.alloc(FOOTER_SIZE)
+  footer.writeUInt32LE(FAMILY_MAGIC, 0)
+  footer.writeUInt32LE(records.length, 4)
+  footer.writeUInt32LE(families.length, 8)
+  return Buffer.concat([records, footer])
+}
+
+function encodeBin({ entries, dataChunks, families = [] }) {
   entries.sort((a, b) => Buffer.compare(a.id, b.id))
   const data = Buffer.concat(dataChunks)
   const dataOffset = HEADER_SIZE + entries.length * INDEX_ENTRY_SIZE
@@ -197,7 +242,7 @@ function encodeBin({ entries, dataChunks }) {
     plain.writeUInt16LE(entry.protocol, offset + MAX_ID_LEN + 6)
   })
   data.copy(plain, dataOffset)
-  return plain
+  return Buffer.concat([plain, encodeFamilies(families)])
 }
 
 function obfuscate(data) {
