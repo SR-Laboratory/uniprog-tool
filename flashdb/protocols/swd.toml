@@ -69,6 +69,13 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_416]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x416
 name = "STM32L1xx (Cat.1 - Low/Medium Density)"
 max_flash_kb = 128
@@ -78,6 +85,13 @@ regs_base = 0x40023C00
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_417]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x417
 name = "STM32L0xx (Cat. 3)"
 max_flash_kb = 64
@@ -112,6 +126,13 @@ size_reg = 0x1FFF7A22
 source = "stm32f2x.c (F2 / F4 / F7)"
 
 [families.stm32_425]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x425
 name = "STM32L0xx (Cat. 2)"
 max_flash_kb = 32
@@ -121,6 +142,13 @@ regs_base = 0x40022000
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_427]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x427
 name = "STM32L1xx (Cat.3 - Medium+ Density)"
 max_flash_kb = 256
@@ -130,6 +158,13 @@ regs_base = 0x40023C00
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_429]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x429
 name = "STM32L1xx (Cat.2)"
 max_flash_kb = 128
@@ -172,6 +207,13 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_436]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x436
 name = "STM32L1xx (Cat.4/Cat.3 - Medium+/High Density)"
 max_flash_kb = 384
@@ -181,6 +223,13 @@ regs_base = 0x40023C00
 source = "stm32lx.c (L0 / L1)"
 
 [families.stm32_437]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x437
 name = "STM32L1xx (Cat.5/Cat.6)"
 max_flash_kb = 512
@@ -207,6 +256,13 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_447]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x447
 name = "STM32L0xx (Cat.5)"
 max_flash_kb = 192
@@ -241,6 +297,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_450]
+controller         = "h7"
+regs_base          = 0x52002000
+page_source        = "family"
+program            = "block"
+block              = 32
+erase              = "sector"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x450
 name = "STM32H74x/75x"
 max_flash_kb = 2048
@@ -283,6 +348,13 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_457]
+controller         = "lx"
+page_source        = "family"
+program            = "halfword"
+erase              = "page"
+banks              = 1
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x457
 name = "STM32L0xx (Cat.1)"
 max_flash_kb = 16
@@ -398,6 +470,15 @@ regs_base = 0x40022000
 source = "stm32l4x.c (L4 and folded families)"
 
 [families.stm32_480]
+controller         = "h7"
+regs_base          = 0x52002000
+page_source        = "family"
+program            = "block"
+block              = 16
+erase              = "sector"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x480
 name = "STM32H7Ax/7Bx"
 max_flash_kb = 2048
@@ -406,6 +487,15 @@ size_reg = 0x08FFF80C
 source = "stm32h7x.c (H7)"
 
 [families.stm32_483]
+controller         = "h7"
+regs_base          = 0x52002000
+page_source        = "family"
+program            = "block"
+block              = 32
+erase              = "sector"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x483
 name = "STM32H72x/73x"
 max_flash_kb = 1024
@@ -414,6 +504,15 @@ size_reg = 0x1FF1E880
 source = "stm32h7x.c (H7)"
 
 [families.stm32_485]
+controller         = "h7"
+regs_base          = 0x52002000
+page_source        = "family"
+program            = "block"
+block              = 16
+erase              = "sector"
+banks              = 2
+sector_map         = "uniform"
+verified_on_hardware = false
 device_id = 0x485
 name = "STM32H7Rx/7Sx"
 max_flash_kb = 64
