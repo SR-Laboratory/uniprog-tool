@@ -798,20 +798,37 @@ export function useSpiNor() {
         store.progress = pct
         store.progressMessage = `${done} / ${total} (${pct}%)`
       })
+      // Erasing and programming answer with a report rather than a bare line:
+      // the message is still what is shown, and the flag says whether the family
+      // the operation was described by has been checked on a part. Verifying
+      // answers with the message alone, so its flag stays unset and the note
+      // below is never added for it.
       let message: string
+      let verifiedOnHardware: boolean | null = null
       if (kind === 'erase') {
         store.addLog(`开始擦除 0x${base.toString(16)} 起 ${size} 字节...`)
-        message = await swdFlashErase(shape, base, size, pageSize)
+        const report = await swdFlashErase(shape, base, size, pageSize)
+        message = report.message
+        verifiedOnHardware = report.verified_on_hardware
       } else if (kind === 'write') {
         store.addLog(
           `开始写入 ${store.filePath} → 0x${base.toString(16).toUpperCase()} 起 ${size} 字节，页 ${pageSize} 字节...`,
         )
-        message = await swdFlashWrite(shape, base, store.filePath, pageSize)
+        const report = await swdFlashWrite(shape, base, store.filePath, pageSize)
+        message = report.message
+        verifiedOnHardware = report.verified_on_hardware
       } else {
         store.addLog(`开始校验 ${store.filePath}...`)
         message = await swdFlashVerify(shape, base, store.filePath, pageSize)
       }
       store.addLog(message, 'success')
+      // Said once, after the operation and not from inside its progress: an
+      // unverified family is erased and programmed through the same sequence as
+      // a verified one, so the result stands, but nobody has checked that
+      // sequence against a part and the read-back is what settles it.
+      if (verifiedOnHardware === false) {
+        store.addLog('该芯片族尚未在真机上验证，擦写结果请以回读校验为准', 'warn')
+      }
       store.progress = 100
     } catch (e: unknown) {
       autoStepFailed = true

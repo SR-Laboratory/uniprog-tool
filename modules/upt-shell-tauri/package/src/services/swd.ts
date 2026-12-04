@@ -45,6 +45,18 @@ export interface SwdIdentifyResult extends SwdShape {
   text: string
 }
 
+/// What an erase or a program over the debug port reports back.
+///
+/// The message is the line the caller shows: it read the same when these
+/// commands returned a bare string, so it is still what goes into the log. The
+/// flag says whether the family the operation was described by has been checked
+/// on a part; it is a report rather than a gate, and both kinds of family are
+/// erased and programmed through the same sequence.
+export interface SwdFlashReport {
+  message: string
+  verified_on_hardware: boolean
+}
+
 /// Ask the part on the selected debug adapter who it is.
 export async function swdDetectChip(): Promise<SwdIdentifyResult> {
   return call<SwdIdentifyResult>('swd_detect_chip')
@@ -89,8 +101,8 @@ export async function swdFlashErase(
   address: number,
   length: number,
   pageSize: number,
-): Promise<string> {
-  return call<string>('swd_flash_erase', {
+): Promise<SwdFlashReport> {
+  return call<SwdFlashReport>('swd_flash_erase', {
     address,
     length,
     ...shapeArgs(shape, pageSize),
@@ -106,8 +118,8 @@ export async function swdFlashWrite(
   address: number,
   path: string,
   pageSize: number,
-): Promise<string> {
-  return call<string>('swd_flash_write', {
+): Promise<SwdFlashReport> {
+  return call<SwdFlashReport>('swd_flash_write', {
     address,
     path,
     ...shapeArgs(shape, pageSize),
