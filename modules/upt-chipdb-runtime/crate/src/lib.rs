@@ -11,12 +11,21 @@ const FAMILY_MAGIC: u32 = 0x4c4d_4146;
 const FAMILY_ENTRY_SIZE: usize = 40;
 /// Magic, byte length and count.
 const FOOTER_SIZE: usize = 12;
+/// Marks the controller mask segment that sits in front of the family table.
+const MASK_MAGIC: u32 = 0x4b53_4d46;
+/// The only layout of that segment this reader understands.
+const MASK_VERSION: u32 = 1;
+/// Four words per family: busy, error, page erase, mass erase.
+const MASK_ENTRY_SIZE: usize = 16;
+/// Magic, byte length, count and the segment's own version.
+const MASK_FOOTER_SIZE: usize = 16;
 
 /// One family's flash controller parameters, as the library carries them.
 ///
 /// The values travel with the library so the driver does not have to know which
 /// family a part belongs to: `controller` selects the mechanism and the numbers
-/// fill it in.
+/// fill it in. The four masks are the parts of that description that vary
+/// between families sharing a controller, so they are carried per family too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FamilyRecord {
     pub device_id: String,
@@ -27,6 +36,14 @@ pub struct FamilyRecord {
     pub regs_base: u32,
     pub size_reg: u32,
     pub block: u16,
+    /// Status bits that are set while the controller is working.
+    pub sr_bsy_mask: u32,
+    /// Status bits that mean an operation failed.
+    pub sr_error_mask: u32,
+    /// Control bits that select a page or sector erase.
+    pub cr_page_erase: u32,
+    /// Control bits that select a whole-chip erase.
+    pub cr_mass_erase: u32,
 }
 
 impl FamilyRecord {
@@ -67,6 +84,18 @@ impl FamilyRecord {
         if self.controller == 0xff {
             missing.push("controller");
         }
+        if self.sr_bsy_mask == 0 {
+            missing.push("sr_bsy_mask");
+        }
+        if self.sr_error_mask == 0 {
+            missing.push("sr_error_mask");
+        }
+        if self.cr_page_erase == 0 {
+            missing.push("cr_page_erase");
+        }
+        if self.cr_mass_erase == 0 {
+            missing.push("cr_mass_erase");
+        }
         missing
     }
 
@@ -98,7 +127,10 @@ pub fn find_family<'a>(families: &'a [FamilyRecord], device_id: &str) -> Option<
 /// Read the family table that follows the chip data.
 ///
 /// A library without one is not an error: that is what every older build
-/// produces, and a caller then has no family to route with.
+/// produces, and a caller then has no family to route with. The same holds for a
+/// table whose controller masks are absent: that build described where a
+/// family's registers are but not how its controller reports and starts an
+/// operation, and a record that cannot do either is not worth handing out.
 fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
     if file.len() < FOOTER_SIZE {
         return Vec::new();
@@ -114,8 +146,11 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
         return Vec::new();
     }
     let start = file.len() - FOOTER_SIZE - bytes;
+    let Some(masks) = parse_family_masks(file, start, count) else {
+        return Vec::new();
+    };
     let mut out = Vec::with_capacity(count);
-    for index in 0..count {
+    for (index, mask) in masks.iter().enumerate() {
         let at = start + index * FAMILY_ENTRY_SIZE;
         let raw_id = &file[at..at + MAX_ID_LEN];
         let end = raw_id.iter().position(|&b| b == 0).unwrap_or(MAX_ID_LEN);
@@ -127,6 +162,7 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
                 file[at + offset + 3],
             ])
         };
+        let [sr_bsy_mask, sr_error_mask, cr_page_erase, cr_mass_erase] = *mask;
         out.push(FamilyRecord {
             device_id: String::from_utf8_lossy(&raw_id[..end]).into_owned(),
             controller: file[at + 16],
@@ -136,9 +172,55 @@ fn parse_families(file: &[u8]) -> Vec<FamilyRecord> {
             regs_base: word(28),
             size_reg: word(32),
             block: u16::from_le_bytes([file[at + 36], file[at + 37]]),
+            sr_bsy_mask,
+            sr_error_mask,
+            cr_page_erase,
+            cr_mass_erase,
         });
     }
     out
+}
+
+/// Read the controller mask segment, one entry per family record.
+///
+/// The segment is written just in front of the table, so a file compiled before
+/// it existed has nothing there and this returns `None`. The entry count and the
+/// segment version both have to match what this reader expects: a segment that
+/// disagrees with the table it precedes describes some other table.
+fn parse_family_masks(file: &[u8], table_start: usize, count: usize) -> Option<Vec<[u32; 4]>> {
+    let footer_at = table_start.checked_sub(MASK_FOOTER_SIZE)?;
+    let footer = &file[footer_at..table_start];
+    let word = |offset: usize| {
+        u32::from_le_bytes([
+            footer[offset],
+            footer[offset + 1],
+            footer[offset + 2],
+            footer[offset + 3],
+        ])
+    };
+    if word(0) != MASK_MAGIC || word(12) != MASK_VERSION {
+        return None;
+    }
+    let bytes = word(4) as usize;
+    let entries = word(8) as usize;
+    if entries != count || bytes != count.checked_mul(MASK_ENTRY_SIZE)? {
+        return None;
+    }
+    let start = footer_at.checked_sub(bytes)?;
+    let mut out = Vec::with_capacity(count);
+    for index in 0..count {
+        let at = start + index * MASK_ENTRY_SIZE;
+        let word = |offset: usize| {
+            u32::from_le_bytes([
+                file[at + offset],
+                file[at + offset + 1],
+                file[at + offset + 2],
+                file[at + offset + 3],
+            ])
+        };
+        out.push([word(0), word(4), word(8), word(12)]);
+    }
+    Some(out)
 }
 
 fn obf_rol(value: u8, r: usize) -> u8 {
@@ -1722,9 +1804,28 @@ mod tests {
 mod family_table_tests {
     use super::*;
 
-    /// Build the tail the compiler writes: records, then magic, length, count.
+    /// Build the tail the compiler writes: the mask segment, then the records,
+    /// then the family footer. The segment sits in front of the table so that
+    /// the table stays next to the footer, where a reader that predates the
+    /// masks still looks for it.
     fn tail(records: &[FamilyRecord]) -> Vec<u8> {
+        let mut masks = Vec::new();
+        for record in records {
+            for mask in [
+                record.sr_bsy_mask,
+                record.sr_error_mask,
+                record.cr_page_erase,
+                record.cr_mass_erase,
+            ] {
+                masks.extend_from_slice(&mask.to_le_bytes());
+            }
+        }
         let mut out = Vec::new();
+        out.extend_from_slice(&masks);
+        out.extend_from_slice(&MASK_MAGIC.to_le_bytes());
+        out.extend_from_slice(&(masks.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        out.extend_from_slice(&MASK_VERSION.to_le_bytes());
         for record in records {
             let mut raw = [0u8; FAMILY_ENTRY_SIZE];
             let id = record.device_id.as_bytes();
@@ -1754,6 +1855,10 @@ mod family_table_tests {
             regs_base: 0x5200_2000,
             size_reg: 0x1FF1_E880,
             block: 32,
+            sr_bsy_mask: 0x0000_0004,
+            sr_error_mask: 0x07EE_0000,
+            cr_page_erase: 0x0000_0004,
+            cr_mass_erase: 0x0000_0008,
         }
     }
 
@@ -1765,6 +1870,72 @@ mod family_table_tests {
         assert!(parsed[0].quad_word());
         assert!(parsed[0].two_banks());
         assert!(!parsed[0].banks_at_run_time());
+    }
+
+    #[test]
+    fn the_controller_masks_survive_the_round_trip() {
+        // One family of each shape the database carries, because the masks are
+        // per family and a reader that shifted them by one record would still
+        // pass a single-record test.
+        let records = vec![
+            {
+                let mut record = sample();
+                record.device_id = "413".into();
+                record.controller = 1;
+                record.sr_bsy_mask = 0x0001_0000;
+                record.sr_error_mask = 0x0000_00F2;
+                record.cr_page_erase = 0x0000_0002;
+                record.cr_mass_erase = 0x0000_0004;
+                record
+            },
+            {
+                let mut record = sample();
+                record.device_id = "417".into();
+                record.controller = 2;
+                record.sr_bsy_mask = 0x0000_0001;
+                record.sr_error_mask = 0x0000_0F00;
+                record.cr_page_erase = 0x0000_0208;
+                record.cr_mass_erase = 0x0000_0208;
+                record
+            },
+            {
+                let mut record = sample();
+                record.device_id = "469".into();
+                record.controller = 3;
+                record.sr_bsy_mask = 0x0003_0000;
+                record.sr_error_mask = 0x0000_00FA;
+                record.cr_page_erase = 0x0000_0002;
+                record.cr_mass_erase = 0x0000_8004;
+                record
+            },
+        ];
+        let parsed = parse_families(&tail(&records));
+        assert_eq!(parsed, records);
+        assert_eq!(parsed[0].sr_bsy_mask, 0x0001_0000);
+        assert_eq!(parsed[1].cr_mass_erase, 0x0000_0208);
+        assert_eq!(parsed[2].sr_error_mask, 0x0000_00FA);
+        assert_eq!(parsed[2].cr_mass_erase, 0x0000_8004);
+    }
+
+    #[test]
+    fn a_table_without_its_mask_segment_yields_no_families() {
+        // What a build from before the masks looks like: the records and their
+        // footer, and nothing in front of them. The description is not
+        // half usable -- the caller must see no family rather than one it
+        // cannot erase through.
+        let full = tail(&[sample()]);
+        let table_only = &full[MASK_FOOTER_SIZE + MASK_ENTRY_SIZE..];
+        assert!(!table_only.is_empty());
+        assert!(parse_families(table_only).is_empty());
+    }
+
+    #[test]
+    fn a_mask_segment_that_disagrees_with_its_table_is_ignored() {
+        let mut bytes = tail(&[sample()]);
+        // Claim two families' masks while the table holds one.
+        let at = MASK_ENTRY_SIZE;
+        bytes[at + 8..at + 12].copy_from_slice(&2u32.to_le_bytes());
+        assert!(parse_families(&bytes).is_empty());
     }
 
     #[test]
@@ -1808,6 +1979,10 @@ mod family_completeness_tests {
             regs_base: 0x4002_2000,
             size_reg: 0x1FFF_7E0A,
             block: 2,
+            sr_bsy_mask: 0x0000_0001,
+            sr_error_mask: 0x0000_00F2,
+            cr_page_erase: 0x0000_0002,
+            cr_mass_erase: 0x0000_0004,
         }
     }
 
@@ -1835,5 +2010,23 @@ mod family_completeness_tests {
         let mut record = complete();
         record.controller = 0xff;
         assert!(record.missing_fields().contains(&"controller"));
+    }
+
+    /// Clear one mask and check that it, and only it, is reported as missing.
+    fn only_missing(field: &str, clear: impl Fn(&mut FamilyRecord)) {
+        let mut record = complete();
+        clear(&mut record);
+        assert_eq!(record.missing_fields(), vec![field], "{field}");
+        assert!(!record.is_complete());
+    }
+
+    #[test]
+    fn an_unset_mask_is_named_rather_than_assumed() {
+        // Each mask is reported under its own name: a caller told only that
+        // "the controller bits are missing" would fill in the one it heard about.
+        only_missing("sr_bsy_mask", |record| record.sr_bsy_mask = 0);
+        only_missing("sr_error_mask", |record| record.sr_error_mask = 0);
+        only_missing("cr_page_erase", |record| record.cr_page_erase = 0);
+        only_missing("cr_mass_erase", |record| record.cr_mass_erase = 0);
     }
 }

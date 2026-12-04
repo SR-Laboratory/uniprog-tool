@@ -1755,6 +1755,10 @@ mod flash_route_tests {
             regs_base: 0x4002_3C00,
             size_reg: 0x1FFF_7A22,
             block: 2,
+            sr_bsy_mask: 0x0001_0000,
+            sr_error_mask: 0x0000_00F2,
+            cr_page_erase: 0x0000_0002,
+            cr_mass_erase: 0x0000_8004,
         };
         // The series no longer decides: a complete description of the controller
         // the driver implements is routed even from a series that was never

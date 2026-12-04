@@ -21,15 +21,22 @@ const HEADER_SIZE = 20
 // A family that cannot be described completely must not be routed to. The list
 // below is the minimum a flash operation needs; a missing field is reported by
 // name, and with --require-families it stops the build.
+const MASK_FAMILY_FIELDS = ['sr_bsy_mask', 'sr_error_mask', 'cr_page_erase', 'cr_mass_erase']
 const REQUIRED_FAMILY_FIELDS = [
   'controller', 'regs_base', 'page_source', 'size_reg', 'program', 'erase',
-  'banks', 'sector_map',
+  'banks', 'sector_map', ...MASK_FAMILY_FIELDS,
 ]
 
 // The erase unit is not always a family property: on F0/F1/F3 the page size is
 // carried by each part, so a family that says so is complete without one.
 const familyMissing = (entry) => {
   const missing = REQUIRED_FAMILY_FIELDS.filter((field) => entry[field] === undefined)
+  // A mask that is present but zero is the same as an absent one: zero is what
+  // a record carries when nobody described the value, and the runtime reads it
+  // that way, so the build refuses it here instead of shipping it.
+  for (const field of MASK_FAMILY_FIELDS) {
+    if (Number(entry[field] ?? 0) === 0 && !missing.includes(field)) missing.push(field)
+  }
   if (entry.page_source === 'family' && entry.page === undefined) missing.push('page')
   if (entry.page !== undefined && entry.page_dual !== undefined && entry.page !== entry.page_dual) {
     if (entry.optr_dual_bit === undefined) missing.push('optr_dual_bit')
@@ -163,6 +170,10 @@ function collectEntries() {
           regsBase: Number(entry.regs_base ?? 0),
           sizeReg: Number(entry.size_reg ?? 0),
           block: Number(entry.block ?? 0),
+          srBsyMask: Number(entry.sr_bsy_mask ?? 0),
+          srErrorMask: Number(entry.sr_error_mask ?? 0),
+          crPageErase: Number(entry.cr_page_erase ?? 0),
+          crMassErase: Number(entry.cr_mass_erase ?? 0),
         }
         if (missing.length === 0) familyRecords.push(record)
         if (missing.length > 0) {
@@ -200,9 +211,21 @@ const FAMILY_ENTRY_SIZE = 40
 const FOOTER_SIZE = 12
 const CONTROLLER_CODE = { f1: 0, f2: 1, lx: 2, l4: 3, h7: 4 }
 
+// The controller masks travel in a segment of their own, written just in front
+// of the family table. Keeping them out of the record leaves the 40-byte record
+// -- and every offset inside it -- as it was, and it leaves the table next to
+// its own footer, where a reader that knows nothing about the segment still
+// finds it. A file written before the segment existed has none of it, which the
+// runtime reads as "no family described" rather than as an error.
+const MASK_MAGIC = 0x4b534d46
+const MASK_VERSION = 1
+const MASK_ENTRY_SIZE = 16
+const MASK_FOOTER_SIZE = 16
+
 function encodeFamilies(families) {
   if (families.length === 0) return Buffer.alloc(0)
   const records = Buffer.alloc(families.length * FAMILY_ENTRY_SIZE)
+  const masks = Buffer.alloc(families.length * MASK_ENTRY_SIZE)
   families.forEach((family, index) => {
     const at = index * FAMILY_ENTRY_SIZE
     Buffer.from(String(family.id).slice(0, MAX_ID_LEN), 'utf8').copy(records, at, 0, MAX_ID_LEN)
@@ -213,12 +236,22 @@ function encodeFamilies(families) {
     records.writeUInt32LE((family.regsBase ?? 0) >>> 0, at + 28)
     records.writeUInt32LE((family.sizeReg ?? 0) >>> 0, at + 32)
     records.writeUInt16LE((family.block ?? 0) >>> 0, at + 36)
+    const maskAt = index * MASK_ENTRY_SIZE
+    masks.writeUInt32LE((family.srBsyMask ?? 0) >>> 0, maskAt)
+    masks.writeUInt32LE((family.srErrorMask ?? 0) >>> 0, maskAt + 4)
+    masks.writeUInt32LE((family.crPageErase ?? 0) >>> 0, maskAt + 8)
+    masks.writeUInt32LE((family.crMassErase ?? 0) >>> 0, maskAt + 12)
   })
+  const maskFooter = Buffer.alloc(MASK_FOOTER_SIZE)
+  maskFooter.writeUInt32LE(MASK_MAGIC, 0)
+  maskFooter.writeUInt32LE(masks.length, 4)
+  maskFooter.writeUInt32LE(families.length, 8)
+  maskFooter.writeUInt32LE(MASK_VERSION, 12)
   const footer = Buffer.alloc(FOOTER_SIZE)
   footer.writeUInt32LE(FAMILY_MAGIC, 0)
   footer.writeUInt32LE(records.length, 4)
   footer.writeUInt32LE(families.length, 8)
-  return Buffer.concat([records, footer])
+  return Buffer.concat([masks, maskFooter, records, footer])
 }
 
 function encodeBin({ entries, dataChunks, families = [] }) {
