@@ -37,14 +37,16 @@ function keepAutomatic() {
           <button class="swd-pick-row" @click="pick(choice)">
             <span class="swd-pick-model">{{ choice.model }}</span>
             <span class="swd-pick-meta">
-              {{ choice.vendor }} · {{ formatSize(choice.size) }} ·
-              {{ t('swdPick.page') }} {{ formatSize(choice.page) }}
+              {{ choice.vendor }} · {{ formatSize(choice.size) }} · {{ t('swdPick.page') }}
+              {{ formatSize(choice.page) }}
             </span>
           </button>
         </li>
       </ul>
       <div class="swd-pick-actions">
-        <button class="btn btn-ghost" @click="keepAutomatic">{{ t('swdPick.keepAutomatic') }}</button>
+        <button class="btn btn-ghost" @click="keepAutomatic">
+          {{ t('swdPick.keepAutomatic') }}
+        </button>
       </div>
     </div>
   </div>

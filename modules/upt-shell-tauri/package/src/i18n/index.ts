@@ -274,7 +274,8 @@ const zh: MessageRecord = {
 
   // Erase confirm modal
   'modal.writeTitle': '确认写入芯片',
-  'modal.writeBody': '写入会先擦除文件覆盖的区域，该范围内的原有内容将不可恢复。\n请确保已备份重要数据。',
+  'modal.writeBody':
+    '写入会先擦除文件覆盖的区域，该范围内的原有内容将不可恢复。\n请确保已备份重要数据。',
   'modal.eraseTitle': '确认全片擦除',
   'modal.eraseBody': '此操作将不可逆地擦除整个芯片，所有数据将变为 FF。\n请确保已备份重要数据。',
 
@@ -289,7 +290,6 @@ const zh: MessageRecord = {
   'status.connected': '已连接',
   'status.disconnected': '未连接',
   'status.noFile': '未加载文件',
-
 }
 
 const en: MessageRecord = {

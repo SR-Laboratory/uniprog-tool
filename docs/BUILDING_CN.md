@@ -25,11 +25,11 @@ dist/<profile>/
 
 有三个 profile：
 
-| Profile                 | UI    | 后端                  | 使用对象        |
-| ----------------------- | ----- | --------------------- | --------------- |
-| `desktop-tauri-libusb`  | Tauri | libusb（WinUSB 驱动） | GitHub 公开发布 |
-| `desktop-tauri-dll`     | Tauri | 厂商 CH34X.DLL        | 本地/私密构建   |
-| `desktop-slint-libusb`  | Slint | libusb（WinUSB 驱动） | 实验性，仅便携包 |
+| Profile                | UI    | 后端                  | 使用对象         |
+| ---------------------- | ----- | --------------------- | ---------------- |
+| `desktop-tauri-libusb` | Tauri | libusb（WinUSB 驱动） | GitHub 公开发布  |
+| `desktop-tauri-dll`    | Tauri | 厂商 CH34X.DLL        | 本地/私密构建    |
+| `desktop-slint-libusb` | Slint | libusb（WinUSB 驱动） | 实验性，仅便携包 |
 
 DLL profile 需要闭源文件 `CH34X.DLL`。该文件永远不会提交进仓库，也永远
 不会上传到 GitHub Releases。

@@ -1,10 +1,5 @@
 import { call, onEvent, onProgress, type UnlistenFn } from '@/services/ipc'
-import {
-  swdDetectChip,
-  swdFlashErase,
-  swdFlashVerify,
-  swdFlashWrite,
-} from '@/services/swd'
+import { swdDetectChip, swdFlashErase, swdFlashVerify, swdFlashWrite } from '@/services/swd'
 import { useProgStore, type DetectedChipInfo, formatBytes } from '@/stores/prog'
 import { useSettingsStore } from '@/stores/settings'
 
@@ -111,7 +106,10 @@ export function useSpiNor() {
           if (identified.matched && identified.models.length > 1) {
             chosen = await store.askSwdModel(identified.models)
             if (chosen) {
-              store.addLog(`已选择型号 ${chosen.model}（${identified.models.length} 个候选）`, 'info')
+              store.addLog(
+                `已选择型号 ${chosen.model}（${identified.models.length} 个候选）`,
+                'info',
+              )
             } else {
               store.addLog(`沿用自动识别结果（${identified.models.length} 个候选未区分）`, 'warn')
             }
@@ -563,7 +561,9 @@ export function useSpiNor() {
     store.progressElapsedMs = 0
     store.progressMessage = '正在查空...'
     const opStart = Date.now()
-    store.addLog(`开始查空，0x${swdFlashBase(target).toString(16).toUpperCase()} 起 ${size} 字节判空...`)
+    store.addLog(
+      `开始查空，0x${swdFlashBase(target).toString(16).toUpperCase()} 起 ${size} 字节判空...`,
+    )
 
     let unlisten: UnlistenFn | null = null
     try {
@@ -598,7 +598,10 @@ export function useSpiNor() {
         store.progressMessage = '查空完成：芯片为空 (全 FF)'
         store.addLog(`查空完成：全部 ${bytes.length} 字节均为 0xFF`, 'success')
       } else {
-        const at = (swdFlashBase(target) + firstNonBlank).toString(16).padStart(8, '0').toUpperCase()
+        const at = (swdFlashBase(target) + firstNonBlank)
+          .toString(16)
+          .padStart(8, '0')
+          .toUpperCase()
         store.progressMessage = '查空完成：芯片非空'
         store.addLog(`查空完成：首个非空地址 0x${at}（已检查 ${bytes.length} 字节）`, 'warn')
       }
@@ -708,7 +711,9 @@ export function useSpiNor() {
     store.progress = 0
     store.progressMessage = '准备读取...'
     const opStart = Date.now()
-    store.addLog(`开始读取调试端口，0x${swdFlashBase(target).toString(16).toUpperCase()} 起 ${size} 字节...`)
+    store.addLog(
+      `开始读取调试端口，0x${swdFlashBase(target).toString(16).toUpperCase()} 起 ${size} 字节...`,
+    )
 
     let unlisten: UnlistenFn | null = null
     try {
@@ -783,7 +788,11 @@ export function useSpiNor() {
     let unlisten: UnlistenFn | null = null
     try {
       const event =
-        kind === 'erase' ? 'erase_progress' : kind === 'write' ? 'write_progress' : 'verify_progress'
+        kind === 'erase'
+          ? 'erase_progress'
+          : kind === 'write'
+            ? 'write_progress'
+            : 'verify_progress'
       unlisten = await listenProgress(event, (done, total) => {
         const pct = total > 0 ? Math.floor((done / total) * 100) : 0
         store.progress = pct
@@ -794,7 +803,9 @@ export function useSpiNor() {
         store.addLog(`开始擦除 0x${base.toString(16)} 起 ${size} 字节...`)
         message = await swdFlashErase(shape, base, size, pageSize)
       } else if (kind === 'write') {
-        store.addLog(`开始写入 ${store.filePath} → 0x${base.toString(16).toUpperCase()} 起 ${size} 字节，页 ${pageSize} 字节...`)
+        store.addLog(
+          `开始写入 ${store.filePath} → 0x${base.toString(16).toUpperCase()} 起 ${size} 字节，页 ${pageSize} 字节...`,
+        )
         message = await swdFlashWrite(shape, base, store.filePath, pageSize)
       } else {
         store.addLog(`开始校验 ${store.filePath}...`)
@@ -1021,10 +1032,17 @@ export function useSpiNor() {
   /// One Intel HEX record: length, address, type, payload, checksum.
   function hexRecord(addr: number, type: number, payload: number[]): string {
     const ll = payload.length
-    const sum = ll + ((addr >> 8) & 0xff) + (addr & 0xff) + type + payload.reduce((a, b) => a + b, 0)
+    const sum =
+      ll + ((addr >> 8) & 0xff) + (addr & 0xff) + type + payload.reduce((a, b) => a + b, 0)
     const cc = (~sum + 1) & 0xff
     const head = [ll, (addr >> 8) & 0xff, addr & 0xff, type, ...payload, cc]
-    return ':' + head.map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()
+    return (
+      ':' +
+      head
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+        .toUpperCase()
+    )
   }
 
   function buildIntelHex(data: Uint8Array): string {

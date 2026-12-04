@@ -27,11 +27,11 @@ dist/<profile>/
 
 Three profiles are available:
 
-| Profile                 | UI    | Backend                | Who uses it            |
-| ----------------------- | ----- | ---------------------- | ---------------------- |
-| `desktop-tauri-libusb`  | Tauri | libusb (WinUSB driver) | Public GitHub releases |
-| `desktop-tauri-dll`     | Tauri | Vendor CH34X.DLL       | Local/private builds   |
-| `desktop-slint-libusb`  | Slint | libusb (WinUSB driver) | Experimental, portable only |
+| Profile                | UI    | Backend                | Who uses it                 |
+| ---------------------- | ----- | ---------------------- | --------------------------- |
+| `desktop-tauri-libusb` | Tauri | libusb (WinUSB driver) | Public GitHub releases      |
+| `desktop-tauri-dll`    | Tauri | Vendor CH34X.DLL       | Local/private builds        |
+| `desktop-slint-libusb` | Slint | libusb (WinUSB driver) | Experimental, portable only |
 
 The DLL profile requires a proprietary file (`CH34X.DLL`). That file is never
 committed to the repository and never uploaded to GitHub Releases.

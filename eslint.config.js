@@ -12,6 +12,10 @@ export default tseslint.config(
       'node_modules/**',
       'src-tauri/target/**',
       'src-tauri/gen/**',
+      // Not part of the repository: the working-notes tree and local scratch
+      // scripts. Naming them keeps the linter's scope equal to what is committed.
+      'feature/**',
+      'ProgramTest/**',
     ],
   },
   js.configs.recommended,
