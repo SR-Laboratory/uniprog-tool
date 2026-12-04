@@ -1625,6 +1625,34 @@ fn flash_route(family: &str, description: Option<&chiplib::FamilyRecord>) -> Fla
     FlashRoute::ExternalParked
 }
 
+/// Which route to program a part through, decided by what it answers with.
+///
+/// The series a caller passes in is the one a human picked out of a list, and a
+/// part whose identification registers name a differently described family
+/// would be programmed through the register block of the series that was
+/// picked. Reading the registers here and asking the library about the device
+/// id that came back makes the library decide instead. A part that answers
+/// nothing keeps the caller's series, which `flash_route` then treats as not
+/// described yet rather than as a licence to use the one block that is.
+///
+/// The identification read drives the sidecar through `router`, so this has to
+/// be reachable while no other borrow of `router` is alive.
+fn route_for(
+    state: &Mutex<AppState>,
+    router: &mut HalRouter,
+    selection: &SidecarSelection,
+    family: &str,
+) -> FlashRoute {
+    let description = read_id_sources(state, router, selection)
+        .map(|(_, candidate, _)| format!("{candidate:X}"))
+        .and_then(|device_id| {
+            let guard = state.lock().ok()?;
+            let library = get_lib(&guard).ok()?;
+            library.family_for(&device_id).cloned()
+        });
+    flash_route(family, description.as_ref())
+}
+
 /// Why a family's flash cannot be programmed yet.
 fn parked_external_flash(family: &str) -> String {
     format!(
@@ -1757,7 +1785,13 @@ async fn swd_flash_erase(
     let selection = ensure_debug_selection(&state, &mut router)?;
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
 
-    if flash_route(&family, None) == FlashRoute::Internal {
+    // Decided once, here: the erase branch for the serial transport hands
+    // `router` to a closure that holds it mutably until that branch ends, so a
+    // decision made after the branch began could no longer read the
+    // identification registers.
+    let route = route_for(&state, &mut router, &selection, &family);
+
+    if route == FlashRoute::Internal {
         // Both operations on an internal flash go through the sidecar, so the
         // erase and the write that follows it share one implementation and can
         // be checked together.
@@ -1789,7 +1823,7 @@ async fn swd_flash_erase(
     // still compiled, so it keeps being checked; it is reached only once
     // `flash_route` stops answering `ExternalParked`. Commenting it out instead
     // would mean it silently stopped being verified.
-    if flash_route(&family, None) == FlashRoute::ExternalParked {
+    if route == FlashRoute::ExternalParked {
         return Err(parked_external_flash(&family));
     }
 
@@ -1834,7 +1868,13 @@ async fn swd_flash_write(
     let selection = ensure_debug_selection(&state, &mut router)?;
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
 
-    if flash_route(&family, None) == FlashRoute::Internal {
+    // Decided once, before the branch below reads `router`: the serial branch
+    // takes `router` into a closure for the rest of its scope, so the
+    // identification registers cannot be read from inside either branch without
+    // borrowing `router` while the closure still holds it.
+    let route = route_for(&state, &mut router, &selection, &family);
+
+    if route == FlashRoute::Internal {
         // Programming an internal flash means writing one halfword at a time,
         // which the debugger cannot do: this adapter's access port truncates
         // every address to a four byte boundary. The part's own core can, so the
@@ -1892,7 +1932,7 @@ async fn swd_flash_write(
         // still compiled, so it keeps being checked; it is reached only once
         // `flash_route` stops answering `ExternalParked`. Commenting it out instead
         // would mean it silently stopped being verified.
-        if flash_route(&family, None) == FlashRoute::ExternalParked {
+        if route == FlashRoute::ExternalParked {
             return Err(parked_external_flash(&family));
         }
 
