@@ -563,7 +563,7 @@ export function useSpiNor() {
     store.progressElapsedMs = 0
     store.progressMessage = '正在查空...'
     const opStart = Date.now()
-    store.addLog(`开始查空，读取 ${size} 字节判空...`)
+    store.addLog(`开始查空，0x${swdFlashBase(target).toString(16).toUpperCase()} 起 ${size} 字节判空...`)
 
     let unlisten: UnlistenFn | null = null
     try {
@@ -708,7 +708,7 @@ export function useSpiNor() {
     store.progress = 0
     store.progressMessage = '准备读取...'
     const opStart = Date.now()
-    store.addLog(`开始读取调试端口，容量 ${size} 字节...`)
+    store.addLog(`开始读取调试端口，0x${swdFlashBase(target).toString(16).toUpperCase()} 起 ${size} 字节...`)
 
     let unlisten: UnlistenFn | null = null
     try {
@@ -794,7 +794,7 @@ export function useSpiNor() {
         store.addLog(`开始擦除 0x${base.toString(16)} 起 ${size} 字节...`)
         message = await swdFlashErase(shape, base, size, pageSize)
       } else if (kind === 'write') {
-        store.addLog(`开始写入 ${store.filePath}...`)
+        store.addLog(`开始写入 ${store.filePath} → 0x${base.toString(16).toUpperCase()} 起 ${size} 字节，页 ${pageSize} 字节...`)
         message = await swdFlashWrite(shape, base, store.filePath, pageSize)
       } else {
         store.addLog(`开始校验 ${store.filePath}...`)
