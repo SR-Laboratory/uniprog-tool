@@ -139,7 +139,6 @@ chips = [
 chips = [
   { id = "C951", model = "HYF1GQ4UAACAE", besize = 128, maxclk = 104000, page = 2048, size = 134217728, spare = 64, vcc = "3.3" },
   { id = "C951", model = "HYF1GQ4IAACAE", besize = 128, block = 131072, dummyMode = "append", feature = 0, maxclk = 104000, page = 2048, readMode = "dual", size = 134217728, spare = 64, vcc = "1.8", writeMode = "single" },
-  { id = "C952", model = "HYF2GQ4UAACAE", besize = 128, maxclk = 104000, page = 2048, planes = 2, size = 268435456, spare = 64, vcc = "3.3" },
   { id = "C952", model = "HYF2GQ4IAACAE", besize = 128, maxclk = 104000, page = 2048, planes = 2, size = 268435456, spare = 64, vcc = "1.8" }
 ]
 
@@ -267,13 +266,10 @@ chips = [
   { id = "C212", model = "MX35LF1GE4AB", IsBMM = 0, besize = 128, block = 131072, dummyMode = "append", feature = 0, maxclk = 104000, page = 2048, pagePerBlock = 64, readMode = "dual", size = 134217728, spare = 64, vcc = "3.3", writeMode = "single" },
   { id = "C21403", model = "MX35LF1G24AD-Z4I", IsBMM = 0, addr4bit = 36, algorithm = 6, besize = 128, block = 131072, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, sector = 2048, size = 134217728, spare = 128, timing = 1000, vcc = "3.3" },
   { id = "C220", model = "MX35LF2G14AC", IsBMM = 0, besize = 128, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, size = 268435456, spare = 64, vcc = "3.3" },
-  { id = "C22019", model = "MX25L25645G", addr4bit = 17, algorithm = 22, besize = 128, block = 65536, page = 2048, sector = 256, size = 33554432, spare = 64, timing = 1000, vcc = "3.3" },
   { id = "C22019", model = "MX25L25645GZ2I-10G", addr4bit = 17, algorithm = 22, besize = 128, block = 65536, page = 2048, sector = 256, size = 33554432, spare = 64, timing = 1000, vcc = "3.3" },
   { id = "C22019", model = "MX25L25645GZNI-10G", addr4bit = 17, algorithm = 22, besize = 128, block = 65536, page = 2048, sector = 256, size = 33554432, spare = 64, timing = 1000, vcc = "3.3" },
   { id = "C22019", model = "MX25L25645GZ2I-08G", addr4bit = 17, algorithm = 22, besize = 128, block = 65536, page = 2048, sector = 256, size = 33554432, spare = 64, timing = 1000, vcc = "3.3" },
   { id = "C22019", model = "MX25L25645GZNI-08G", addr4bit = 17, algorithm = 22, besize = 128, block = 65536, page = 2048, sector = 256, size = 33554432, spare = 64, timing = 1000, vcc = "3.3" },
-  { id = "C22019", model = "MMX25L25635FMI-10G", addr4bit = 17, algorithm = 22, besize = 128, block = 65536, page = 2048, sector = 256, size = 33554432, spare = 64, timing = 1000, vcc = "3.3" },
-  { id = "C22019", model = "MX25L25635FZ2I-10G", addr4bit = 17, algorithm = 22, besize = 128, block = 65536, page = 2048, sector = 256, size = 33554432, spare = 64, timing = 1000, vcc = "3.3" },
   { id = "C2201B", model = "MX66L1G45G", IsBMM = 0, block = 131072, maxclk = 104000, page = 2048, pagePerBlock = 64, size = 134217728, spare = 64, vcc = "3.3" },
   { id = "C2201C", model = "MX66L2G45J", IsBMM = 0, besize = 128, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, size = 268435456, spare = 64, vcc = "3.3" },
   { id = "C2201C", model = "MX66L2G45G", IsBMM = 0, besize = 128, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, size = 268435456, spare = 64, vcc = "3.3" },
@@ -282,10 +278,6 @@ chips = [
   { id = "C2253B", model = "MX66U1G45G", IsBMM = 0, block = 131072, maxclk = 104000, page = 2048, pagePerBlock = 64, size = 134217728, spare = 64, vcc = "1.8" },
   { id = "C23503", model = "MX35LF4G24AD-新版X", IsBMM = 0, addr4bit = 36, algorithm = 6, besize = 128, block = 262144, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, sector = 4096, size = 536870912, spare = 256, timing = 1000, vcc = "3.3" },
   { id = "C23503", model = "MX35LF4G24AD-Z4I", IsBMM = 0, addr4bit = 36, algorithm = 6, besize = 128, block = 262144, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, sector = 4096, size = 536870912, spare = 256, timing = 1000, vcc = "3.3" },
-  { id = "C27519", model = "MX77L25650F", besize = 128, page = 2048, planes = 2, size = 33554432, spare = 64, vcc = "3.3" },
-  { id = "C27519", model = "MX77L25650FZ4I42", besize = 128, page = 2048, planes = 2, size = 33554432, spare = 64, vcc = "3.3" },
-  { id = "C27539", model = "MX77U25650F", besize = 128, page = 2048, planes = 2, size = 33554432, spare = 64, vcc = "1.8" },
-  { id = "C27539", model = "MX77U25655F", besize = 128, page = 2048, planes = 2, size = 33554432, spare = 64, vcc = "1.8" },
   { id = "C294", model = "MX35UF1G24AD", besize = 128, page = 2048, planes = 2, size = 134217728, spare = 64, vcc = "1.8" },
   { id = "C29403", model = "MX35UF1G24AD_1", IsBMM = 0, addr4bit = 36, algorithm = 6, besize = 128, block = 131072, maxclk = 104000, page = 2048, pagePerBlock = 64, sector = 2048, size = 134217728, spare = 64, timing = 1000, vcc = "1.8" },
   { id = "C29603", model = "MX35UF1GE4AD", IsBMM = 0, addr4bit = 36, algorithm = 3, besize = 128, block = 131072, maxclk = 104000, page = 2048, pagePerBlock = 64, sector = 2048, size = 134217728, spare = 64, timing = 1000, vcc = "1.8" },
@@ -348,13 +340,6 @@ chips = [
 [vendors.Winbond]
 chips = [
   { id = "EF186019", model = "W25R256JW", besize = 128, page = 2048, size = 33554432, spare = 64, vcc = "1.8" },
-  { id = "EF186019", model = "W25Q256JWFIQ", besize = 128, page = 2048, size = 33554432, spare = 64, vcc = "1.8" },
-  { id = "EF186019", model = "W25Q256JWFIN", besize = 128, page = 2048, size = 33554432, spare = 64, vcc = "1.8" },
-  { id = "EF186019", model = "W25Q256JWFJQ", besize = 128, page = 2048, size = 33554432, spare = 64, vcc = "1.8" },
-  { id = "EF188019", model = "W25Q256JWFIM", besize = 128, page = 2048, size = 33554432, spare = 64, vcc = "1.8" },
-  { id = "EF3011", model = "W25X10BL", addr4bit = 0, algorithm = 0, besize = 128, block = 65536, page = 2048, planes = 2, sector = 256, size = 131072, spare = 64, timing = 1000, vcc = "3.3" },
-  { id = "EF3012", model = "W25X20BL", addr4bit = 0, algorithm = 0, besize = 128, block = 65536, page = 2048, planes = 2, sector = 256, size = 262144, spare = 64, timing = 1000, vcc = "3.3" },
-  { id = "EF3013", model = "W25X40BL", addr4bit = 0, algorithm = 0, besize = 128, block = 65536, page = 2048, planes = 2, sector = 256, size = 524288, spare = 64, timing = 1000, vcc = "3.3" },
   { id = "EF3014", model = "W25X80BL", addr4bit = 0, algorithm = 0, besize = 128, block = 65536, page = 2048, planes = 2, sector = 256, size = 1048576, spare = 64, timing = 1000, vcc = "3.3" },
   { id = "EFAA21", model = "W25N01KV", IsBMM = 1, addr4bit = 34, algorithm = 0, besize = 128, block = 131072, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, sector = 2048, size = 134217728, spare = 64, timing = 1000, vcc = "3.3" },
   { id = "EFAA21", model = "W25N01KVZEIG", IsBMM = 1, addr4bit = 34, algorithm = 0, besize = 128, block = 131072, dummyMode = "append", feature = 0, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, readMode = "dual", sector = 2048, size = 134217728, spare = 64, timing = 1000, vcc = "3.3", writeMode = "single" },
@@ -368,7 +353,6 @@ chips = [
   { id = "EFBA23", model = "W25N04KW", IsBMM = 0, addr4bit = 34, algorithm = 8, besize = 128, block = 131072, maxclk = 104000, page = 2048, pagePerBlock = 64, planes = 2, sector = 2048, size = 536870912, spare = 128, timing = 1000, vcc = "1.8" },
   { id = "EFBB21", model = "W25M02GWZEIG-最新", besize = 128, page = 2048, planes = 2, size = 268435456, spare = 64, vcc = "1.8" },
   { id = "EFBC21", model = "W25N01JW", addr4bit = 34, algorithm = 0, besize = 128, block = 131072, page = 2048, sector = 2048, size = 134217728, spare = 64, timing = 1000, vcc = "1.8" },
-  { id = "EF186019", model = "W25Q256JWEQ", besize = 128, page = 2048, size = 33554432, spare = 64, vcc = "1.8" },   # 与 W25R256JW / W25Q256JWFIQ 同 ID 同参数,
 ]
 
 [vendors.XTX]

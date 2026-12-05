@@ -210,7 +210,6 @@ chips = [
   { id = "8C8C8C", model = "F25L04UA", page = 256, size = 524288 },
   { id = "9D7B00", model = "EM25LV512", page = 256, size = 65536 },
   { id = "9D7C00", model = "EM25LV010", page = 256, size = 131072 },
-  { id = "8C2013", model = "F25L004A", addr4bit = 0, algorithm = 0, block = 65536, page = "SSTW", sector = 256, size = 524288, timing = 1000, vcc = "3.3" },
   { id = "8C4117", model = "F25L64QA", addr4bit = 0, algorithm = 0, block = 65536, page = 256, sector = 256, size = 8388608, timing = 1000, vcc = "3.3" },
   { id = "8C4116", model = "F25L032QA", page = 256, size = 4194304, sector = 4096, block = 65536, vcc = "3.3", addr4bit = 0, maxclk = 104 },
   { id = "8C4118", model = "F25L128QA", page = 256, size = 16777216, sector = 4096, block = 65536, vcc = "3.3", addr4bit = 0, maxclk = 104 },
@@ -298,8 +297,6 @@ chips = [
 [vendors.Fidelix]
 chips = [
   { id = "A13111", model = "FM25F01", block = 65536, page = 256, sector = 256, size = 131072, timing = 1000 },
-  { id = "A14013", model = "FM25Q04A", addr4bit = 0, algorithm = 1, block = 65536, page = 256, sector = 256, size = 524288, timing = 1000, vcc = "3.3" },
-  { id = "A14016", model = "FM25Q32", addr4bit = 0, algorithm = 1, block = 65536, page = 256, sector = 256, size = 4194304, timing = 1000, vcc = "3.3" },
   { id = "F83214", model = "FM25Q08A", addr4bit = 0, algorithm = 0, block = 65536, page = 256, sector = 256, size = 1048576, timing = 1000, vcc = "3.3" },
   { id = "F83215", model = "FM25Q16A", block = 65536, page = 256, sector = 256, size = 2097152, timing = 1200 },
   { id = "F83216", model = "FM25Q32A", block = 65536, page = 256, sector = 256, size = 4194304, timing = 1000 },
