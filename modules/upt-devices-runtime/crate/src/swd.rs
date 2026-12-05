@@ -508,44 +508,6 @@ impl Ch347Swd {
         out
     }
 
-    /// Send one group and return the reply body from a fixed offset, for use
-    /// where the reply shape is known to be regular.
-    #[allow(dead_code)]
-    fn run_group_plain(&self, operations: &[u8], expect: usize) -> SwdResult<Vec<u8>> {
-        let mut body = operations.to_vec();
-        body.extend_from_slice(&self.push_sequence(8, &[0x00]));
-
-        let mut packet = vec![CH347_CMD_SWD];
-        packet.extend_from_slice(&(body.len() as u16).to_le_bytes());
-        packet.extend_from_slice(&body);
-
-        if std::env::var_os("UPT_SWD_TRACE").is_some() {
-            eprintln!("  send {packet:02X?}");
-        }
-        self.write_payload(&packet)
-            .map_err(|error| SwdError::new("group write", error))?;
-        let reply = self
-            .read_payload(expect + 32)
-            .map_err(|error| SwdError::new("group read", error))?;
-        if std::env::var_os("UPT_SWD_TRACE").is_some() {
-            eprintln!("  recv {reply:02X?}");
-        }
-
-        if reply.is_empty() || reply[0] != CH347_CMD_SWD {
-            return Err(SwdError::new(
-                "group reply",
-                format!("unexpected header {reply:02X?}"),
-            ));
-        }
-        if reply.len() < 4 {
-            return Err(SwdError::new(
-                "group reply",
-                format!("short reply {reply:02X?}"),
-            ));
-        }
-        Ok(reply[3..].to_vec())
-    }
-
     /// Read a group reply, tolerating a reply that arrives in pieces or starts
     /// part way into the buffer.
     ///
@@ -1077,14 +1039,7 @@ impl Ch347Swd {
         ))
     }
 
-    /// Write a run of words, which is how a routine is placed in target memory.
-    pub fn write_words(&self, shape: PortShape, address: u32, words: &[u32]) -> SwdResult<()> {
-        for (index, value) in words.iter().enumerate() {
-            self.write_word(shape, address + (index as u32) * 4, *value)?;
-        }
-        Ok(())
-    }
-
+    /// Read a run of words, several per packet.
     ///
     /// One packet per word costs seven round trips to the adapter for every
     /// word, which is slow and fragile: each of those exchanges is a chance for

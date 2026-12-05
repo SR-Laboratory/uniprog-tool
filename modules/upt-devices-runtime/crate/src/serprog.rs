@@ -16,7 +16,6 @@ const S_CMD_Q_RDNMAXLEN: u8 = 0x0F; // 单次读取上限：ACK + 32位小端（
 const S_CMD_S_BUSTYPE: u8 = 0x10; // 设置总线类型
 const S_CMD_O_SPIOP: u8 = 0x11; // SPI 操作：24位slen + 24位rlen + 写数据
 const S_CMD_S_SPI_FREQ: u8 = 0x12; // 设置 SPI 频率：ACK + 32位小端实际值
-const S_CMD_S_PIN_STATE: u8 = 0x13; // 设置 GPIO 状态
 
 // bustype 位定义：bit0=并行 bit1=LPC bit2=FWH bit3=SPI
 const BUS_SPI: u8 = 1 << 3; // 0x08
@@ -247,13 +246,6 @@ impl Serprog {
     pub fn set_spi_freq(&mut self, freq_hz: u32) -> Result<u32, String> {
         let data = self.command(S_CMD_S_SPI_FREQ, &freq_hz.to_le_bytes(), 4)?;
         Ok(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
-    }
-
-    /// 设置设备 GPIO 状态（可选命令，用于固件调试）。
-    #[allow(dead_code)]
-    pub fn set_pin_state(&mut self, pin: u8, val: bool) -> Result<(), String> {
-        self.command(S_CMD_S_PIN_STATE, &[pin, val as u8], 0)?;
-        Ok(())
     }
 
     /// 查询固件名称（可选命令）。

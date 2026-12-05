@@ -341,12 +341,6 @@ fn read_nand_otp_page(
 }
 
 #[tauri::command]
-fn get_nand_ecc(state: State<'_, Mutex<AppState>>) -> Result<bool, String> {
-    let mut s = state.lock().map_err(|e| e.to_string())?;
-    core::get_nand_ecc(&mut s)
-}
-
-#[tauri::command]
 fn set_nand_ecc(state: State<'_, Mutex<AppState>>, enable: bool) -> Result<bool, String> {
     let mut s = state.lock().map_err(|e| e.to_string())?;
     core::set_nand_ecc(&mut s, enable)
@@ -672,15 +666,6 @@ fn open_external_url(url: String) -> Result<(), String> {
     open::that(&url).map_err(|e| format!("打开链接失败: {}", e))
 }
 
-#[derive(Serialize)]
-struct ChipDbImportReport {
-    dat_records: usize,
-    matched_by_id: usize,
-    matched_by_name: usize,
-    entries_updated: usize,
-    saved_to: String,
-}
-
 #[tauri::command]
 fn convert_chip_lib(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
     let _s = state.lock().map_err(|e| e.to_string())?;
@@ -692,30 +677,6 @@ fn convert_chip_lib(state: State<'_, Mutex<AppState>>) -> Result<String, String>
     Ok(format!("芯片库已成功转换为 {}", bin_path.display()))
 }
 
-/// Import IMSProg.Dat fields into chiplib.bin (fill missing values only).
-#[tauri::command]
-fn import_chip_db(
-    state: State<'_, Mutex<AppState>>,
-    dat_path: String,
-) -> Result<ChipDbImportReport, String> {
-    let mut s = state.lock().map_err(|e| e.to_string())?;
-    let base = exe_dir();
-    let bin_path = base.join("chiplib.bin");
-
-    let mut lib = chiplib::Chiplib::load_bin(path_str(&bin_path)?)?;
-    let stats = lib.import_imsprog_dat(&dat_path)?;
-    lib.save_bin(path_str(&bin_path)?)?;
-    s.lib = Some(lib);
-
-    Ok(ChipDbImportReport {
-        dat_records: stats.dat_records,
-        matched_by_id: stats.matched_by_id,
-        matched_by_name: stats.matched_by_name,
-        entries_updated: stats.entries_updated,
-        saved_to: bin_path.display().to_string(),
-    })
-}
-
 #[tauri::command]
 fn open_file_dialog() -> Result<Option<String>, String> {
     dialogs::open_file()
@@ -724,14 +685,6 @@ fn open_file_dialog() -> Result<Option<String>, String> {
 #[tauri::command]
 fn save_file_dialog(default_name: String, default_ext: String) -> Result<Option<String>, String> {
     dialogs::save_file(&default_name, &default_ext)
-}
-
-#[tauri::command]
-async fn read_file(path: String) -> Result<tauri::ipc::Response, String> {
-    // Delivered as raw bytes; a Vec<u8> return value would be JSON-serialized
-    // into a number array and blow up the WebView on large images.
-    let data = std::fs::read(&path).map_err(|e| format!("读取文件失败 {}: {}", path, e))?;
-    Ok(tauri::ipc::Response::new(data))
 }
 
 /// Build the binary envelope returned by [`load_firmware_file`].
@@ -1008,27 +961,6 @@ fn sidecar_read_id(
         "JEDEC ID: {:02X} {:02X} {:02X}",
         id[0], id[1], id[2]
     ))
-}
-
-/// Debug/advanced command: run a raw full-duplex SPI transaction against a
-/// sidecar adapter device. The session is opened when needed and then kept
-/// open for subsequent calls.
-#[tauri::command]
-fn sidecar_spi_transact(
-    state: State<'_, Mutex<HalRouter>>,
-    adapter: String,
-    device: String,
-    write: Vec<u8>,
-    read_len: usize,
-) -> Result<String, String> {
-    let mut router = state.lock().map_err(|e| e.to_string())?;
-    router.open(&adapter, &device)?;
-    let data = router.spi_transact(&adapter, &device, &write, read_len)?;
-    Ok(data
-        .iter()
-        .map(|byte| format!("{byte:02X}"))
-        .collect::<Vec<_>>()
-        .join(" "))
 }
 
 #[tauri::command]
@@ -2458,7 +2390,6 @@ pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         read_nand_param_page,
         read_nand_bbm_lut,
         read_nand_otp_page,
-        get_nand_ecc,
         set_nand_ecc,
         read_at45_page_mode,
         set_at45_page_mode,
@@ -2474,10 +2405,8 @@ pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         get_chip_lib_stats,
         open_external_url,
         convert_chip_lib,
-        import_chip_db,
         open_file_dialog,
         save_file_dialog,
-        read_file,
         load_firmware_file,
         write_file,
         force_close_window,
@@ -2494,7 +2423,6 @@ pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         sidecar_unselect,
         sidecar_close,
         sidecar_read_id,
-        sidecar_spi_transact,
         sidecar_errors,
         sidecar_shutdown,
         sidecar_erase,

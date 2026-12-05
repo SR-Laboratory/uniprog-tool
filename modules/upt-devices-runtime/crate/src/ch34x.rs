@@ -80,8 +80,6 @@ const CH347_BUF_LEN: usize = 510; // 3-byte packet header + 507 payload
 const CH347_CMD_SPI_INIT: u8 = 0xC0;
 #[cfg_attr(not(hal_backend_libusb), allow(dead_code))]
 const CH347_CMD_SPI_CONTROL: u8 = 0xC1;
-#[allow(dead_code)] // kept for the full-duplex path, documented protocol parity
-const CH347_CMD_SPI_RD_WR: u8 = 0xC2;
 #[cfg_attr(not(hal_backend_libusb), allow(dead_code))]
 const CH347_CMD_SPI_BLCK_RD: u8 = 0xC3;
 #[cfg_attr(not(hal_backend_libusb), allow(dead_code))]

@@ -53,9 +53,6 @@ pub struct FlashRegisters {
     /// second pair is what clears `PRGLOCK`. Every other
     /// block takes one pair at one register.
     pub program_key: Option<u32>,
-    /// Offset from the control register to the second one, where a family has
-    /// the operation select and the start bit in separate registers.
-    pub second_control: Option<u32>,
     /// Whether the page number goes into the control register.
     ///
     /// The two arrangements are not interchangeable. On the older layout the
@@ -152,7 +149,6 @@ impl FlashRegisters {
             control: 0x4002_2010,
             address: Some(0x4002_2014),
             program_key: None,
-            second_control: None,
             // The page is given by its address, not by a number in the control
             // register.
             page_in_control: false,
@@ -741,7 +737,6 @@ impl FlashRegisters {
             control: control_register,
             address,
             program_key,
-            second_control: None,
             page_in_control: controller.page_in_control(),
             erase_by_first_word: controller.erases_by_first_word(),
             start_bit,
