@@ -16,16 +16,12 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-quick-xml = "0.31"
 serialport = "4.2"
 open = "5"
 toml = "0.8"
 semver = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-rquickjs = "0.12.2"
-zip = "2.4"
-ureq = "2.12"
 slint = { version = "1.18", optional = true }
 upt-chipdb = { path = "crates/upt-chipdb" }
 upt-devices = { path = "crates/upt-devices" }

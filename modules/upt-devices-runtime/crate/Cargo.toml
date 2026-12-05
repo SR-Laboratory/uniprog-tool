@@ -76,10 +76,6 @@ upt-hal = { path = "../upt-hal" }
 # 同一个 sidecar 源码，按后端分别编译成两个可执行文件，
 # 供 upt.hal.ch34x_dll / upt.hal.ch34x_libusb 两个插件包使用。
 [[bin]]
-name = "upt_ch34x_sidecar"
-path = "src/bin/upt_ch34x_sidecar.rs"
-
-[[bin]]
 name = "upt_ch34x_sidecar_dll"
 path = "src/bin/upt_ch34x_sidecar_dll.rs"
 required-features = ["hal-dll"]
