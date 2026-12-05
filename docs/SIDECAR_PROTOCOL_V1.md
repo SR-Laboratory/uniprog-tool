@@ -101,12 +101,14 @@ Result:
 ```
 
 `protocol_version` is required: a client checks it before sending anything
-else. Extra fields (`name`, `version`, `plugin_api`, `capabilities`) may be
-returned and are ignored by the client.
+else, and any value other than 1 fails the handshake. Extra fields (`name`,
+`version`, `plugin_api`, `capabilities`) may be returned and are ignored by a
+v1 client.
 
-The host verifies `protocol_version == 1`; any other value fails the
-handshake. A sidecar may include additional result fields (name, version,
-capabilities); the host ignores them in v1.
+This section describes the v1 handshake. A Pulsar (v2) client reads the
+`protocol` and `capabilities` fields instead of ignoring them: a sidecar that
+does not announce something the caller needs fails at the handshake rather
+than at the operation.
 
 ### 3.2 `probe`
 

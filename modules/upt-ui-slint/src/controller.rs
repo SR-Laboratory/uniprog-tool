@@ -16,7 +16,7 @@ use crate::app_ops::operations;
 use crate::l0_core::runtime::log_info;
 use crate::ui_dialogs;
 use upt_chipdb as chiplib;
-use upt_devices::ch34x::{Ch34xDevice, Ch34xSettings, ChipKind};
+use upt_devices::ch34x::{Ch34xDevice, Ch34xSettings, ChipKind, DEFAULT_IO_LEVEL_MV};
 use upt_devices::serprog;
 use upt_hal::hal_router::HalRouter;
 use upt_proto::firmware;
@@ -215,8 +215,8 @@ impl SlintController {
                     kind: chip_kind,
                     spi_mode: 0,
                     freq_khz: 1000,
-                    // VCC 供电与 SPI/IO 信号电平绑定到同一目标轨。
-                    io_level_mv: 3300,
+                    // The default rail; the backend does not switch it yet.
+                    io_level_mv: DEFAULT_IO_LEVEL_MV,
                     device_index: candidate.device_index.unwrap_or(0),
                     usb_bus: candidate.usb_bus,
                     usb_address: candidate.usb_address,

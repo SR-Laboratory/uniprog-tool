@@ -33,7 +33,8 @@ plain folders with a `unipkg.toml` manifest.
 
 ### L0 invariants
 
-L0 is never replaceable and never Tauri-dependent. It provides:
+L0 is never replaceable and does not depend on a UI framework through its own
+interfaces. It provides:
 
 - `upt-plugin` — manifest parsing, dependency resolution, capability
   whitelist, plugin state.
@@ -43,6 +44,12 @@ L0 is never replaceable and never Tauri-dependent. It provides:
   not depend on a specific UI framework.
 - `UiHost` — UI service for status/progress/log events and dialogs; the Tauri
   and Slint shells each provide one implementation.
+
+One module names a UI framework: the unipkg asset protocol lives in `upt-core`
+because it resolves plugin assets from the plugin manager, and it links
+`tauri::http` to answer a webview's requests. The shell registers that handler;
+it is the only such dependency, and every other core service reaches the UI
+through `HostApi` or `UiHost`.
 
 ### L1 required set
 

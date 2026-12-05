@@ -105,6 +105,9 @@ pub enum DeviceMode {
     Microwire,
 }
 
+/// The rail a part is asked for when the caller names none: 3.3 V.
+pub const DEFAULT_IO_LEVEL_MV: u32 = 3300;
+
 /// User-selectable programmer settings (IMPROG semantics).
 #[derive(Clone, Debug)]
 pub struct Ch34xSettings {
@@ -114,9 +117,10 @@ pub struct Ch34xSettings {
     /// Requested SPI clock in kHz (CH347 only; CH341 ignores it).
     /// IMSProg: 30 MHz for CH347T v1.0, 15 MHz for v1.1.
     pub freq_khz: u32,
-    /// Target rail voltage in mV. VCC supply and SPI/IO signal level are bound
-    /// to the same target rail (1200 / 1800 / 2500 / 3300).
-    /// 当前硬件 HAL 尚未切换电平，先保留参数供后续驱动使用。
+    /// Target rail voltage in mV (1200 / 1800 / 2500 / [`DEFAULT_IO_LEVEL_MV`]).
+    ///
+    /// A part is asked for this rail; the CH34X backends do not switch levels
+    /// yet, so the value is carried and not applied.
     #[allow(dead_code)]
     pub io_level_mv: u32,
     /// CH34X.DLL device index (0 = first device). Auto-detection fills the
@@ -137,7 +141,7 @@ impl Default for Ch34xSettings {
             kind: ChipKind::Ch341A,
             spi_mode: 3,
             freq_khz: 15_000,
-            io_level_mv: 3300,
+            io_level_mv: DEFAULT_IO_LEVEL_MV,
             device_index: 0,
             usb_bus: None,
             usb_address: None,
