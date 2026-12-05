@@ -14,7 +14,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 
 /// Current sidecar protocol version.
 pub const SIDECAR_PROTOCOL_VERSION: u32 = 1;
@@ -53,6 +53,13 @@ pub trait SidecarTransport: Send {
     /// which is what a reply that has none looks like.
     fn recv_with_data(&mut self) -> Result<(Vec<u8>, Vec<u8>), String> {
         Ok((self.recv()?, Vec::new()))
+    }
+    /// Receive with a deadline. A transport that cannot wait ignores it.
+    fn recv_with_data_timeout(
+        &mut self,
+        _timeout: std::time::Duration,
+    ) -> Result<(Vec<u8>, Vec<u8>), String> {
+        self.recv_with_data()
     }
 }
 
@@ -297,6 +304,8 @@ pub struct SidecarClient {
     sessions: std::collections::HashMap<String, String>,
     /// The data segment of the last received frame, when it carried one.
     pending_data: Vec<u8>,
+    /// How long to wait for one answer, when a caller sets a bound.
+    request_timeout: Option<std::time::Duration>,
 }
 
 impl SidecarClient {
@@ -306,7 +315,13 @@ impl SidecarClient {
             next_id: 1,
             sessions: std::collections::HashMap::new(),
             pending_data: Vec::new(),
+            request_timeout: None,
         }
+    }
+
+    /// Bound how long one request may wait for its answer.
+    pub fn set_request_timeout(&mut self, timeout: std::time::Duration) {
+        self.request_timeout = Some(timeout);
     }
 
     /// Perform the `handshake` method and verify the protocol version.
@@ -817,11 +832,14 @@ impl SidecarClient {
                 .map_err(|e| format!("failed to send '{method}' request: {e}"))?;
         }
 
+        let mut skipped = 0usize;
         loop {
-            let (response_payload, response_data) = self
-                .transport
-                .recv_with_data()
-                .map_err(|e| format!("failed to receive '{method}' response: {e}"))?;
+            let received = match self.request_timeout {
+                Some(timeout) => self.transport.recv_with_data_timeout(timeout),
+                None => self.transport.recv_with_data(),
+            };
+            let (response_payload, response_data) =
+                received.map_err(|e| format!("failed to receive '{method}' response: {e}"))?;
             let response: Value = serde_json::from_slice(&response_payload)
                 .map_err(|e| format!("invalid JSON in '{method}' response: {e}"))?;
 
@@ -837,9 +855,17 @@ impl SidecarClient {
                 .and_then(Value::as_u64)
                 .ok_or_else(|| format!("'{method}' response missing numeric id"))?;
             if response_id != id {
-                return Err(format!(
-                    "'{method}' response id mismatch: expected {id}, got {response_id}"
-                ));
+                // A late answer to an operation that was given up on. The
+                // stream is still on a frame boundary, so it is skipped rather
+                // than treated as a desync; a run of them is a desync.
+                skipped += 1;
+                if skipped > 8 {
+                    return Err(format!(
+                        "'{method}' kept receiving other requests' answers: expected {id}, \
+                         got {response_id}"
+                    ));
+                }
+                continue;
             }
 
             if let Some(error) = response.get("error") {
@@ -856,10 +882,18 @@ impl SidecarClient {
 
 /// A real child-process transport that speaks framed JSON on the child's
 /// stdin/stdout. Stderr is inherited so sidecar debug logs stay visible.
+type FrameQueue = std::sync::mpsc::Receiver<Result<(Vec<u8>, Vec<u8>), String>>;
+
 pub struct ChildTransport {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+    /// Frames read by the thread that owns the child's output.
+    ///
+    /// Reading on this side of a channel is what lets a caller stop waiting
+    /// without abandoning bytes: the thread keeps consuming the pipe, so the
+    /// next request starts on a frame boundary even if the previous answer
+    /// arrives late.
+    frames: FrameQueue,
 }
 
 impl ChildTransport {
@@ -899,11 +933,53 @@ impl ChildTransport {
             "failed to capture sidecar stdout pipe".to_string()
         })?;
 
+        let (sender, frames) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stdout = stdout;
+            loop {
+                match frame::read_frame(&mut stdout) {
+                    Ok(frame) => {
+                        if sender.send(Ok((frame.json, frame.data))).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = sender.send(Err(format!("sidecar frame read failed: {error}")));
+                        break;
+                    }
+                }
+            }
+        });
+
         Ok(Self {
             child,
             stdin,
-            stdout,
+            frames,
         })
+    }
+
+    /// The next frame, optionally giving up after `timeout`.
+    fn recv_frame(
+        &mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(Vec<u8>, Vec<u8>), String> {
+        match timeout {
+            Some(timeout) => self
+                .frames
+                .recv_timeout(timeout)
+                .map_err(|error| match error {
+                    std::sync::mpsc::RecvTimeoutError::Timeout => {
+                        "the sidecar did not answer in time".to_string()
+                    }
+                    std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                        "the sidecar closed its output".to_string()
+                    }
+                })?,
+            None => self
+                .frames
+                .recv()
+                .map_err(|_| "the sidecar closed its output".to_string())?,
+        }
     }
 }
 
@@ -925,22 +1001,28 @@ impl SidecarTransport for ChildTransport {
     }
 
     fn recv_with_data(&mut self) -> Result<(Vec<u8>, Vec<u8>), String> {
-        let frame = frame::read_frame(&mut self.stdout)?;
-        Ok((frame.json, frame.data))
+        self.recv_frame(None)
+    }
+
+    fn recv_with_data_timeout(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<(Vec<u8>, Vec<u8>), String> {
+        self.recv_frame(Some(timeout))
     }
 
     fn recv(&mut self) -> Result<Vec<u8>, String> {
-        let frame = frame::read_frame(&mut self.stdout)?;
+        let (json, data) = self.recv_frame(None)?;
         // Nothing reads a data segment yet; a frame that carried one is
         // reported rather than silently stripped, so a caller cannot believe
         // bytes travelled when they were dropped on arrival.
-        if !frame.data.is_empty() {
+        if !data.is_empty() {
             return Err(format!(
                 "a frame carried a {} byte data segment, which this build does not read",
-                frame.data.len()
+                data.len()
             ));
         }
-        Ok(frame.json)
+        Ok(json)
     }
 }
 
@@ -1675,5 +1757,22 @@ mod tests {
             .swd_read_memory("sess-1", 0, 4)
             .expect("the read answers");
         assert_eq!(bytes, vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    }
+
+    #[test]
+    fn an_answer_to_another_request_is_skipped_rather_than_taken() {
+        // This is what a late answer looks like after a caller stopped waiting:
+        // the stream is still on a frame boundary, so the stale frame is passed
+        // over and the request reads its own answer next.
+        let stale = br#"{"id":7,"result":{"data":{"inline":1}}}"#.to_vec();
+        let own = br#"{"id":1,"result":{"data":{"inline":4}}}"#.to_vec();
+        let transport = ScriptedTransport {
+            frames: vec![(stale, vec![0x00]), (own, vec![1, 2, 3, 4])],
+        };
+        let mut client = SidecarClient::new(Box::new(transport));
+        let bytes = client
+            .swd_read_memory("sess-1", 0, 4)
+            .expect("the read answers");
+        assert_eq!(bytes, vec![1, 2, 3, 4]);
     }
 }
