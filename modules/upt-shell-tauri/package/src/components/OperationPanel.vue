@@ -719,7 +719,7 @@ onMounted(async () => {
         <div class="chip-info-line">
           {{ store.chipDetails.vendor }} {{ store.chipDetails.model }}
         </div>
-        <div class="chip-info-line">{{ t('chipInfo.jedec') }} {{ store.chipDetails.id }}</div>
+        <div class="chip-info-line">{{ t('chipInfo.id') }} {{ store.chipDetails.id }}</div>
         <div class="chip-info-line">
           {{ t('chipInfo.capacity') }} {{ formatBytes(store.chipDetails.size) }}
         </div>

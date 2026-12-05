@@ -246,7 +246,7 @@ async fn detect_chip(
         };
         let id_str = format!("{:02X}{:02X}{:02X}", id[0], id[1], id[2]);
         log_info(&format!(
-            "detect_chip: Sidecar {}/{} returned JEDEC ID {id_str}",
+            "detect_chip: Sidecar {}/{} returned device id {id_str}",
             selection.adapter, selection.device_id
         ));
 
@@ -254,7 +254,7 @@ async fn detect_chip(
             let detect_info = chip_info_to_detect(&info);
             let detected = info.clone();
             let text = format!(
-                "✅ 芯片匹配成功！\n厂商: {}\n型号: {}\n容量: {}\n页大小: {} 字节\n协议: {}\nJEDEC: {}\n（设备: Sidecar {}/{}）",
+                "✅ 芯片匹配成功！\n厂商: {}\n型号: {}\n容量: {}\n页大小: {} 字节\n协议: {}\n器件 ID: {}\n（设备: Sidecar {}/{}）",
                 info.vendor,
                 info.model,
                 core::format_human_size(info.size),
@@ -266,7 +266,7 @@ async fn detect_chip(
             );
             s.detected = Some(detected);
             log_info(&format!(
-                "detect_chip: matched {} / {} (JEDEC {id_str})",
+                "detect_chip: matched {} / {} (device id {id_str})",
                 info.vendor, info.model
             ));
             return Ok(ChipDetectResult {

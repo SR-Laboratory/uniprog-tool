@@ -130,7 +130,7 @@ const zh: MessageRecord = {
   'auto.confirmBody': '该流程包含擦除/写入操作，将不可逆地修改芯片内容。请确认已备份重要数据。',
 
   // Chip info labels
-  'chipInfo.jedec': 'JEDEC:',
+  'chipInfo.id': '器件 ID：',
   'chipInfo.capacity': '容量:',
   'chipInfo.page': '页:',
   'chipInfo.sector': '扇区:',
@@ -419,7 +419,7 @@ const en: MessageRecord = {
     'This flow includes erase/write operations and will irreversibly modify the chip. Make sure important data is backed up.',
 
   // Chip info labels
-  'chipInfo.jedec': 'JEDEC:',
+  'chipInfo.id': 'Device ID:',
   'chipInfo.capacity': 'Size:',
   'chipInfo.page': 'Page:',
   'chipInfo.sector': 'Sector:',
