@@ -1,7 +1,7 @@
 {
   "productName": "UniProgrammer",
   "mainBinaryName": "uniprog",
-  "version": "0.6.0-alpha.1",
+  "version": "0.7.0-alpha1",
   "identifier": "com.uniprogrammer.desktop",
   "build": {
     "frontendDist": "unipkg://localhost/upt.tauri/",
