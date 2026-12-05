@@ -364,6 +364,23 @@ impl SidecarClient {
         self.request("execute", json!({ "session_id": session_id, "op": op }))
     }
 
+    /// Generic `execute` that also receives the operation's progress events.
+    pub fn execute_with_events(
+        &mut self,
+        session_id: &str,
+        op: &Value,
+        events: &mut dyn FnMut(&Value),
+    ) -> Result<Value, String> {
+        if !op.is_object() {
+            return Err("execute op must be a JSON object".to_string());
+        }
+        self.request_with_events(
+            "execute",
+            json!({ "session_id": session_id, "op": op }),
+            events,
+        )
+    }
+
     // -- debug path --------------------------------------------------------
 
     /// Put the adapter into debug mode at the given clock divider, where 0
@@ -513,6 +530,56 @@ impl SidecarClient {
         Ok(result.get("written").and_then(Value::as_u64).unwrap_or(0) as usize)
     }
 
+    /// Erase pages, reporting each page as it completes.
+    pub fn swd_erase_internal_with_progress(
+        &mut self,
+        session_id: &str,
+        address: u32,
+        length: usize,
+        page_size: usize,
+        family: Option<&FlashFamily>,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<usize, String> {
+        let mut op = json!({
+            "op": "swd_erase_internal",
+            "address": address,
+            "length": length,
+            "page_size": page_size,
+            "progress": true,
+        });
+        if let Some(family) = family {
+            op["family"] = family.to_op();
+        }
+        let mut events = |event: &Value| report_progress(event, on_progress);
+        let result = self.execute_with_events(session_id, &op, &mut events)?;
+        Ok(result.get("erased").and_then(Value::as_u64).unwrap_or(0) as usize)
+    }
+
+    /// Program a run, reporting each programming step as it completes.
+    pub fn swd_program_internal_with_progress(
+        &mut self,
+        session_id: &str,
+        address: u32,
+        data: &[u8],
+        page_size: usize,
+        family: Option<&FlashFamily>,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<usize, String> {
+        let mut op = json!({
+            "op": "swd_program_internal",
+            "address": address,
+            "data_b64": STANDARD.encode(data),
+            "page_size": page_size,
+            "progress": true,
+        });
+        if let Some(family) = family {
+            op["family"] = family.to_op();
+        }
+        let mut events = |event: &Value| report_progress(event, on_progress);
+        let result = self.execute_with_events(session_id, &op, &mut events)?;
+        Ok(result.get("written").and_then(Value::as_u64).unwrap_or(0) as usize)
+    }
+
     /// Move bytes through the target's own SPI bridge.
     ///
     /// This is how the external flash of a part that exposes one is reached:
@@ -542,6 +609,21 @@ impl SidecarClient {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_with_events(method, params, &mut |_| {})
+    }
+
+    /// Send one request and read until its own answer arrives.
+    ///
+    /// Event frames — progress from a long operation — are handed to `events`
+    /// and are not the answer: a client that read exactly one frame would take
+    /// the first event for the reply. They carry the id of the request they
+    /// belong to, which is how the two are told apart on one stream.
+    fn request_with_events(
+        &mut self,
+        method: &str,
+        params: Value,
+        events: &mut dyn FnMut(&Value),
+    ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
 
@@ -552,31 +634,38 @@ impl SidecarClient {
             .send(&payload)
             .map_err(|e| format!("failed to send '{method}' request: {e}"))?;
 
-        let response_payload = self
-            .transport
-            .recv()
-            .map_err(|e| format!("failed to receive '{method}' response: {e}"))?;
-        let response: Value = serde_json::from_slice(&response_payload)
-            .map_err(|e| format!("invalid JSON in '{method}' response: {e}"))?;
+        loop {
+            let response_payload = self
+                .transport
+                .recv()
+                .map_err(|e| format!("failed to receive '{method}' response: {e}"))?;
+            let response: Value = serde_json::from_slice(&response_payload)
+                .map_err(|e| format!("invalid JSON in '{method}' response: {e}"))?;
 
-        let response_id = response
-            .get("id")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| format!("'{method}' response missing numeric id"))?;
-        if response_id != id {
-            return Err(format!(
-                "'{method}' response id mismatch: expected {id}, got {response_id}"
-            ));
+            if response.get("kind").and_then(Value::as_str) == Some("evt") {
+                events(&response);
+                continue;
+            }
+
+            let response_id = response
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("'{method}' response missing numeric id"))?;
+            if response_id != id {
+                return Err(format!(
+                    "'{method}' response id mismatch: expected {id}, got {response_id}"
+                ));
+            }
+
+            if let Some(error) = response.get("error") {
+                return Err(parse_sidecar_error(error).to_string());
+            }
+
+            return response
+                .get("result")
+                .cloned()
+                .ok_or_else(|| format!("'{method}' response missing result"));
         }
-
-        if let Some(error) = response.get("error") {
-            return Err(parse_sidecar_error(error).to_string());
-        }
-
-        response
-            .get("result")
-            .cloned()
-            .ok_or_else(|| format!("'{method}' response missing result"))
     }
 }
 
@@ -747,6 +836,16 @@ fn parse_sidecar_error(error: &Value) -> SidecarError {
             context: Value::Null,
         },
     }
+}
+
+/// Hand one progress event to a caller's counter, when that is what arrived.
+fn report_progress(event: &Value, on_progress: &mut dyn FnMut(usize, usize)) {
+    if event.get("event").and_then(Value::as_str) != Some("progress") {
+        return;
+    }
+    let done = event.get("done").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let total = event.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
+    on_progress(done, total);
 }
 
 /// Wire framing codec shared by sidecar transports.
@@ -1207,5 +1306,46 @@ mod tests {
         assert_eq!(parsed.code, "BUSY");
         assert!(parsed.retryable);
         assert_eq!(parsed.to_string(), "BUSY: execute before open");
+    }
+
+    #[test]
+    fn progress_events_arrive_before_the_answer() {
+        let PairedTransport { client, mut server } = PairedTransport::new();
+        let thread = thread::spawn(move || {
+            let request = server.recv().expect("the request");
+            let request: Value = serde_json::from_slice(&request).expect("json request");
+            let id = request.get("id").and_then(Value::as_u64).expect("id");
+            server
+                .send(
+                    format!(
+                        "{{\"kind\":\"evt\",\"task\":{id},\"event\":\"progress\",\
+                         \"done\":1024,\"total\":2048}}"
+                    )
+                    .as_bytes(),
+                )
+                .expect("the event");
+            server
+                .send(format!("{{\"id\":{id},\"result\":{{\"erased\":2048}}}}").as_bytes())
+                .expect("the answer");
+        });
+
+        let mut client = SidecarClient::new(Box::new(client));
+        let mut seen = Vec::new();
+        let result = client
+            .execute_with_events(
+                "sess-1",
+                &json!({ "op": "swd_erase_internal" }),
+                &mut |event| seen.push(event.clone()),
+            )
+            .expect("the operation answers");
+
+        assert_eq!(result.get("erased").and_then(Value::as_u64), Some(2048));
+        assert_eq!(seen.len(), 1, "one event preceded the answer");
+        assert_eq!(
+            seen[0].get("event").and_then(Value::as_str),
+            Some("progress")
+        );
+        assert_eq!(seen[0].get("done").and_then(Value::as_u64), Some(1024));
+        thread.join().expect("server thread");
     }
 }

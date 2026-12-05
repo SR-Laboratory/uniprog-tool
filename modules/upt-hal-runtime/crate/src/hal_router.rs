@@ -397,6 +397,52 @@ impl HalRouter {
         client.swd_program_internal(&session_id, address, data, page_size, family)
     }
 
+    /// Erase pages, reporting each page as it completes.
+    #[allow(clippy::too_many_arguments)] // each argument is one parameter of the operation
+    pub fn swd_erase_internal_with_progress(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        address: u32,
+        length: usize,
+        page_size: usize,
+        family: Option<&FlashFamily>,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<usize, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_erase_internal_with_progress(
+            &session_id,
+            address,
+            length,
+            page_size,
+            family,
+            on_progress,
+        )
+    }
+
+    /// Program a run, reporting each step as it completes.
+    #[allow(clippy::too_many_arguments)] // each argument is one parameter of the operation
+    pub fn swd_program_internal_with_progress(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+        address: u32,
+        data: &[u8],
+        page_size: usize,
+        family: Option<&FlashFamily>,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<usize, String> {
+        let (client, session_id) = self.swd_client(adapter_name, device_id)?;
+        client.swd_program_internal_with_progress(
+            &session_id,
+            address,
+            data,
+            page_size,
+            family,
+            on_progress,
+        )
+    }
+
     /// Move bytes through the target's own SPI bridge.
     pub fn swd_spi_transfer(
         &mut self,

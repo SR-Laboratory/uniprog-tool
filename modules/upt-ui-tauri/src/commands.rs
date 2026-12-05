@@ -1808,18 +1808,10 @@ fn parked_external_flash(family: &str) -> String {
     )
 }
 
-/// How much of a run one debug transfer carries.
-///
-/// The sidecar answers one request at a time and cannot report from inside one,
-/// so progress has to come from the caller splitting the run. Every program
-/// request also stops the part and resets it afterwards, so the split is coarse
-/// enough to keep that overhead small and fine enough for the bar to move.
-const DEBUG_CHUNK: usize = 16 * 1024;
-
 /// A page size that arrived from the caller, or why it cannot be used.
 ///
-/// The chunked debug operations step by this, so a zero would loop forever
-/// rather than fail.
+/// The span an erase or a write covers is rounded by this number, so a zero
+/// would divide by it.
 fn checked_page_size(page_size: usize) -> Result<usize, String> {
     if page_size == 0 {
         return Err("页大小必须大于 0".to_string());
@@ -2124,28 +2116,24 @@ async fn swd_flash_erase(
         // erase and the write that follows it share one implementation and can
         // be checked together.
         //
-        // One page per request: the sidecar answers a request and cannot stream
-        // progress from inside one, so a single call over the whole range leaves
-        // the caller with nothing to report until it is over.
+        // One request for the whole range: the sidecar reports each page while
+        // it erases, so the loop that used to live here only added a stop and a
+        // reset of the part per chunk.
         let description = plan.family.as_ref().map(sidecar_family);
         let page = checked_page_size(page_size)?;
-        let chunk = DEBUG_CHUNK.max(page);
-        let mut done = 0usize;
-        while done < length {
-            let take = chunk.min(length - done);
-            router
-                .swd_erase_internal(
-                    &selection.adapter,
-                    &selection.device_id,
-                    address + done as u32,
-                    take,
-                    page,
-                    description.as_ref(),
-                )
-                .map_err(|error| format!("擦除失败: {error}"))?;
-            done += take;
-            ui.emit(UiEvent::progress("erase", done as u64, length as u64));
-        }
+        router
+            .swd_erase_internal_with_progress(
+                &selection.adapter,
+                &selection.device_id,
+                address,
+                length,
+                page,
+                description.as_ref(),
+                &mut |done, total| {
+                    ui.emit(UiEvent::progress("erase", done as u64, total as u64));
+                },
+            )
+            .map_err(|error| format!("擦除失败: {error}"))?;
         return Ok(SwdFlashReport::new(
             format!("已擦除 {length} 字节，从 0x{address:08X} 起"),
             plan.family.as_ref(),
@@ -2215,49 +2203,43 @@ async fn swd_flash_write(
         // which the debugger cannot do: this adapter's access port truncates
         // every address to a four byte boundary. The part's own core can, so the
         // write is done by a routine placed in its memory.
-        // Same reasoning as the erase: one page per request so the caller can
-        // report progress. A whole-image call would be silent until it ended.
+        // The write is one request too: the sidecar reports each programming
+        // step while the part runs its routine, so the caller no longer splits
+        // the image to make the bar move.
         let description = plan.family.as_ref().map(sidecar_family);
         let page = checked_page_size(page_size)?;
-        let chunk = DEBUG_CHUNK.max(page);
         // Programming can only clear bits, so a location that already holds data
         // refuses the new value and the controller answers with a programming
-        // error. The span being written is erased first, in the same per-page
-        // requests the erase command uses so the caller can report progress.
+        // error. The span being written is erased first, in one request: the
+        // sidecar reports each page while it erases.
         let span = bytes.len().div_ceil(page) * page;
-        let mut erased = 0usize;
-        while erased < span {
-            let take = chunk.min(span - erased);
-            router
-                .swd_erase_internal(
-                    &selection.adapter,
-                    &selection.device_id,
-                    address + erased as u32,
-                    take,
-                    page,
-                    description.as_ref(),
-                )
-                .map_err(|error| format!("写入前擦除失败: {error}"))?;
-            erased += take;
-            ui.emit(UiEvent::progress("erase", erased as u64, span as u64));
-        }
+        router
+            .swd_erase_internal_with_progress(
+                &selection.adapter,
+                &selection.device_id,
+                address,
+                span,
+                page,
+                description.as_ref(),
+                &mut |done, total| {
+                    ui.emit(UiEvent::progress("erase", done as u64, total as u64));
+                },
+            )
+            .map_err(|error| format!("写入前擦除失败: {error}"))?;
         let total = bytes.len();
-        let mut done = 0usize;
-        while done < total {
-            let take = chunk.min(total - done);
-            router
-                .swd_program_internal(
-                    &selection.adapter,
-                    &selection.device_id,
-                    address + done as u32,
-                    &bytes[done..done + take],
-                    page,
-                    description.as_ref(),
-                )
-                .map_err(|error| format!("写入失败: {error}"))?;
-            done += take;
-            ui.emit(UiEvent::progress("write", done as u64, total as u64));
-        }
+        router
+            .swd_program_internal_with_progress(
+                &selection.adapter,
+                &selection.device_id,
+                address,
+                &bytes,
+                page,
+                description.as_ref(),
+                &mut |done, total| {
+                    ui.emit(UiEvent::progress("write", done as u64, total as u64));
+                },
+            )
+            .map_err(|error| format!("写入失败: {error}"))?;
         return Ok(SwdFlashReport::new(
             format!("已写入 {total} 字节到 0x{address:08X}"),
             plan.family.as_ref(),

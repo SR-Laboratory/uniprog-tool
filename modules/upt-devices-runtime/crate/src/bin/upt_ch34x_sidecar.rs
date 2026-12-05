@@ -45,7 +45,7 @@ fn encode_frame(json: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(frame)
 }
 
-fn write_frame<W: Write>(writer: &mut W, json: &[u8]) -> Result<(), String> {
+fn write_frame(writer: &mut dyn Write, json: &[u8]) -> Result<(), String> {
     let frame = encode_frame(json, &[])?;
     writer
         .write_all(&frame)
@@ -1078,6 +1078,7 @@ fn handle_swd_erase_internal(
     op: &Value,
     adapter: &Ch347Swd,
     slot: &Option<PortShape>,
+    events: &mut dyn Write,
 ) -> Value {
     let shape = match shape_or_error(slot) {
         Ok(shape) => shape,
@@ -1141,7 +1142,16 @@ fn handle_swd_erase_internal(
         None => None,
     };
     flash.set_second_bank(second_bank);
-    match flash.erase_range(address, length, &mut |_, _| {}) {
+    // Progress is reported page by page while the erase runs, and only when the
+    // caller asked for it: a client that reads one reply per request would take
+    // the first event for its answer.
+    let progress = op.get("progress").and_then(Value::as_bool).unwrap_or(false);
+    let mut report = |done: usize, total: usize| {
+        if progress {
+            emit_progress(events, id, done, total);
+        }
+    };
+    match flash.erase_range(address, length, &mut report) {
         Ok(()) => success_response(id, json!({ "erased": length })),
         Err(error) => swd_error(id, "erase", error),
     }
@@ -1153,6 +1163,7 @@ fn handle_swd_program_internal(
     op: &Value,
     adapter: &Ch347Swd,
     slot: &Option<PortShape>,
+    events: &mut dyn Write,
 ) -> Value {
     let shape = match shape_or_error(slot) {
         Ok(shape) => shape,
@@ -1225,7 +1236,13 @@ fn handle_swd_program_internal(
             None => None,
         };
         flash.set_second_bank(second_bank);
-        flash.program_via_core(address, &bytes, &mut |_, _| {})
+        let progress = op.get("progress").and_then(Value::as_bool).unwrap_or(false);
+        let mut report = |done: usize, total: usize| {
+            if progress {
+                emit_progress(events, id, done, total);
+            }
+        };
+        flash.program_via_core(address, &bytes, &mut report)
     };
 
     // Restart the part either way: it was stopped part way through a routine,
@@ -1476,11 +1493,15 @@ fn main() {
                                     handle_swd_read_memory(id, &op, adapter, shape)
                                 }
                                 "swd_read_words" => handle_swd_read_words(id, &op, adapter, shape),
-                                "swd_program_internal" => {
-                                    handle_swd_program_internal(id, &op, adapter, shape)
-                                }
+                                "swd_program_internal" => handle_swd_program_internal(
+                                    id,
+                                    &op,
+                                    adapter,
+                                    shape,
+                                    &mut writer,
+                                ),
                                 "swd_erase_internal" => {
-                                    handle_swd_erase_internal(id, &op, adapter, shape)
+                                    handle_swd_erase_internal(id, &op, adapter, shape, &mut writer)
                                 }
                                 "swd_spi_transfer" => {
                                     handle_swd_spi_transfer(id, &op, adapter, shape)
@@ -1521,7 +1542,7 @@ fn main() {
 /// False means the pipe is gone and the caller should stop. Encoding happens
 /// here as well, so a reply that cannot be built is reported rather than
 /// panicked on.
-fn reply<W: Write>(writer: &mut W, response: &Value) -> bool {
+fn reply(writer: &mut dyn Write, response: &Value) -> bool {
     let payload = match serde_json::to_vec(response) {
         Ok(payload) => payload,
         Err(error) => {
@@ -1538,6 +1559,23 @@ fn reply<W: Write>(writer: &mut W, response: &Value) -> bool {
         return false;
     }
     true
+}
+
+/// Report one progress step of a long operation.
+///
+/// The event carries the id of the request it belongs to, so a client waiting
+/// for the answer can tell the two apart without a second channel. A failure to
+/// write it is left to the response that follows: the same pipe will report it
+/// there, and the operation itself has not failed.
+fn emit_progress(writer: &mut dyn Write, task: u64, done: usize, total: usize) {
+    let event = json!({
+        "kind": "evt",
+        "task": task,
+        "event": "progress",
+        "done": done,
+        "total": total,
+    });
+    let _ = reply(writer, &event);
 }
 
 /// What a caught panic was carrying.
