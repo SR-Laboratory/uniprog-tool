@@ -575,9 +575,13 @@ fn shape_or_error(shape: &Option<PortShape>) -> Result<PortShape, (i32, String)>
 
 fn swd_error(id: u64, what: &str, error: swd::SwdError) -> Value {
     let kind = if error.operation == "cancelled" {
-        // The operation did not fail; it was stopped on purpose, so the caller
-        // is told it may try again.
-        "timeout"
+        // The operation did not fail; it was stopped on purpose. Which flag
+        // ended it tells a caller's cancel from a deadline.
+        if CANCEL_TASK.load(std::sync::atomic::Ordering::Relaxed) == id {
+            "cancelled"
+        } else {
+            "timeout"
+        }
     } else {
         match what {
             "halt" => "halt_failed",
@@ -599,6 +603,13 @@ fn swd_error(id: u64, what: &str, error: swd::SwdError) -> Value {
 /// How long an operation may run before it is stopped between its own units.
 const DEFAULT_ERASE_DEADLINE_MS: u64 = 120_000;
 const DEFAULT_PROGRAM_DEADLINE_MS: u64 = 300_000;
+
+/// The request a cancel frame named.
+///
+/// The reader thread sets it; the operation's progress closure compares it with
+/// its own id, so a cancel that arrives late — after its operation finished —
+/// cannot stop the next one.
+static CANCEL_TASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The moment past which an operation is stopped between units.
 ///
@@ -1199,10 +1210,13 @@ fn handle_swd_erase_internal(
         if progress {
             emit_progress(events, id, done, total);
         }
-        match deadline {
+        if !(match deadline {
             Some(at) => std::time::Instant::now() < at,
             None => true,
+        }) {
+            return false;
         }
+        CANCEL_TASK.load(std::sync::atomic::Ordering::Relaxed) != id
     };
     match flash.erase_range_until(address, length, &mut report) {
         Ok(()) => success_response(id, json!({ "erased": length })),
@@ -1319,10 +1333,13 @@ fn handle_swd_program_internal(
             if progress {
                 emit_progress(events, id, done, total);
             }
-            match deadline {
+            if !(match deadline {
                 Some(at) => std::time::Instant::now() < at,
                 None => true,
+            }) {
+                return false;
             }
+            CANCEL_TASK.load(std::sync::atomic::Ordering::Relaxed) != id
         };
         flash.program_via_core_until(address, &bytes, &mut report)
     };
@@ -1512,38 +1529,58 @@ fn dispatch_operation(
 }
 
 fn main() {
-    let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut reader = stdin.lock();
     let mut writer = stdout.lock();
     let mut session: Option<Session> = None;
+
+    // Reading happens on its own thread so a cancel can arrive while an
+    // operation runs. That frame is not answered — the caller does not wait for
+    // one — and only sets the flag the operation's progress closure reads.
+    let (sender, incoming) = std::sync::mpsc::channel::<(Value, Vec<u8>)>();
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut reader = stdin.lock();
+        loop {
+            match read_frame(&mut reader) {
+                Ok((payload, data)) => {
+                    let Ok(request) = serde_json::from_slice::<Value>(&payload) else {
+                        let _ = sender.send((Value::Null, Vec::new()));
+                        continue;
+                    };
+                    if request.get("method").and_then(Value::as_str) == Some("cancel") {
+                        if let Some(task) = request.pointer("/params/task").and_then(Value::as_u64)
+                        {
+                            CANCEL_TASK.store(task, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        continue;
+                    }
+                    if sender.send((request, data)).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[upt_ch34x_sidecar] read error: {e}");
+                    break;
+                }
+            }
+        }
+    });
+
     eprintln!("[upt_ch34x_sidecar] ready");
 
-    loop {
-        let (payload, data) = match read_frame(&mut reader) {
-            Ok((payload, data)) => (payload, data),
-            Err(e) => {
-                eprintln!("[upt_ch34x_sidecar] read error: {e}");
-                break;
-            }
-        };
-
+    for (request, data) in incoming {
         // Every frame is answered, including one that cannot be parsed. A
         // request left unanswered desynchronises the stream: the client is
         // waiting for a frame, so whatever arrives next is matched to the wrong
         // call and nothing lines up again.
-        let request: Value = match serde_json::from_slice(&payload) {
-            Ok(request) => request,
-            Err(error) => {
-                eprintln!("[upt_ch34x_sidecar] invalid JSON request: {error}");
-                let failure =
-                    error_response(0, INVALID_PARAMS, format!("invalid JSON request: {error}"));
-                if !reply(&mut writer, &failure) {
-                    break;
-                }
-                continue;
+        if request.is_null() {
+            eprintln!("[upt_ch34x_sidecar] invalid JSON request");
+            let failure = error_response(0, INVALID_PARAMS, "invalid JSON request");
+            if !reply(&mut writer, &failure) {
+                break;
             }
-        };
+            continue;
+        }
 
         let Some(id) = request.get("id").and_then(Value::as_u64) else {
             eprintln!("[upt_ch34x_sidecar] request without a numeric id");
