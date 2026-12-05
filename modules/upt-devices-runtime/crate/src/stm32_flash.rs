@@ -114,8 +114,8 @@ pub struct FlashRegisters {
     /// parts. The H7 blocks keep a register of their own for it: the flags are
     /// acknowledged at `ICR/CCR`, `0x14` above the classic block's base and
     /// `0x28` above the one the H7R/S parts present,
-    /// while the flag the wait polls is read from `SR` at `0x10` (`:54`) or,
-    /// on those parts, from `ISR` at `0x24` (`:74`, `:377-380`).
+    /// while the flag the wait polls is read from `SR` at `0x10` or,
+    /// on those parts, from `ISR` at `0x24`.
     pub clear: u32,
     /// Where the sector or page number starts in the control register.
     ///
@@ -123,13 +123,13 @@ pub struct FlashRegisters {
     /// position the erase path used before a family could describe its own
     /// word. The H7 families do not share one: the parts that keep the whole
     /// word as the driver builds it put the number at bit 8, and the ones whose encoder masks the parallelism
-    /// field out put it at bit 6 (`:227`).
+    /// field out put it at bit 6.
     pub page_shift: u32,
     /// Parallelism bits the erase asks the controller for.
     ///
     /// Zero where the block has no such field, and zero on the H7 parts whose
     /// encoding masks it out of the word: the erase still
-    /// asks those parts for a 64 bit step (`:612`), and the answer is a word
+    /// asks those parts for a 64 bit step, and the answer is a word
     /// with no parallelism in it.
     pub psize: u32,
 }
@@ -384,8 +384,7 @@ impl Stm32Controller {
     /// The H7 controller names none either, and for the same reason: the block
     /// reports a finished operation by clearing its queue-busy flag, and only the
     /// H7R/S parts
-    /// latch an end-of-operation flag, which is that family's own bit 16
-    /// (`:100`, read from `ISR` at `:379`).
+    /// latch an end-of-operation flag, which is that family's own bit 16.
     pub const fn completion_bit(self) -> u32 {
         match self {
             Self::F1 => STATUS_END_OF_OPERATION,
@@ -403,7 +402,7 @@ impl Stm32Controller {
     /// sector number in the control word the F2 and L4 blocks take, so checking
     /// it there would call a locked part unlocked and skip the two unlock keys. The H7 block keeps its lock at bit 0. The Lx block has two: `PELOCK` at bit 0 and `PRGLOCK`
     /// at bit 1, and both have to be clear before the
-    /// program memory can be written (`:1108`, `:1128`).
+    /// program memory can be written.
     pub const fn lock_bit(self) -> u32 {
         match self {
             Self::F1 => CONTROL_LOCK,
@@ -442,17 +441,16 @@ impl Stm32Controller {
 /// The H7 controller has no fixed start bit (the encoder moves it): a part's
 /// erase word is assembled as
 /// `selects | parallelism | sector << shift`, and the encoder decides whether
-/// the start bit stays where it is and whether the parallelism field survives
-/// (`:214-217`, `:219-228`). Two such encoders are in use, one per group of
+/// the start bit stays where it is and whether the parallelism field survives.
+/// Two such encoders are in use, one per group of
 /// parts, so the numbers travel rather than being picked from a controller
 /// enum: a family with the numbers wrong erases the wrong sector, and a guess
 /// here is not something the erase sequence can recover from.
 ///
 /// The block's offsets travel with them because the parts do not agree on where
 /// their registers are either: the parts that report through `SR` keep their
-/// flags-acknowledge register at `0x14` (`:54-56`), and the parts that report
-/// through `ISR` keep status at `0x24` and the acknowledge register at `0x28`
-/// (`:71`, `:74`).
+/// flags-acknowledge register at `0x14`, and the parts that report
+/// through `ISR` keep status at `0x24` and the acknowledge register at `0x28`.
 ///
 /// Every number is a complete description rather than a patch on the
 /// controller's row: a zero is a described absence, and a bit position of 32 or
@@ -529,7 +527,7 @@ impl BlockOffsets {
     const fn of(controller: Stm32Controller) -> Self {
         match controller {
             // KEYR, :34 SR, :35 CR, :36 AR. The status register
-            // is write-to-clear (`:80`), so it acknowledges its own flags.
+            // is write-to-clear, so it acknowledges its own flags.
             Stm32Controller::F1 => Self {
                 key: 0x04,
                 status: 0x0C,
@@ -611,8 +609,7 @@ impl FlashRegisters {
     /// of them falls back to the controller's row. Two of those are positions
     /// the controller cannot answer for — the start bit of an H7 part is moved
     /// by its encoder — and the rest are per part: one H7
-    /// part reads its status at `0x24` while the controller's row says `0x10`
-    /// (`:74`).
+    /// part reads its status at `0x24` while the controller's row says `0x10`.
     pub const fn from_family_numbers(
         controller: Stm32Controller,
         regs_base: u32,
@@ -2048,7 +2045,7 @@ impl<'a> InternalFlash<'a> {
             // address the caller gave is rounded down to one. The control
             // register only selects the operation: the write of zero to that
             // word is what erases the page. The value
-            // is a whole word write, not a halfword one (`:1236`).
+            // is a whole word write, not a halfword one.
             let sector = layout.sector_at(flash_offset(address)?)?;
             self.port.write(registers.control, registers.page_erase)?;
             self.wait_idle(registers)?;
@@ -3860,8 +3857,8 @@ mod family_tests {
     #[test]
     fn the_f2_block_has_no_address_register_to_erase_through() {
         // KEYR, :132 SR, :133 CR. The register at +0x14 is the
-        // option word (:134), not an address, and the sector number goes into
-        // the control register instead (:149, :638).
+        // option word, not an address, and the sector number goes into
+        // the control register instead.
         let base = 0x4002_3C00;
         assert_eq!(
             placed(Stm32Controller::F2, base),
@@ -3932,7 +3929,7 @@ mod family_tests {
     fn the_l4_block_moves_the_key_and_the_status_above_the_f1_block() {
         // KEYR 0x008, :189 SR 0x010, :190 CR 0x014, and no
         // register at all for a page address: the sector number goes into the
-        // control register (:1462). The key sits one word above the F1 one and
+        // control register. The key sits one word above the F1 one and
         // the status and control registers follow it up.
         let base = 0x4002_2000;
         assert_eq!(
@@ -3977,11 +3974,11 @@ mod family_tests {
     fn the_completion_flag_sits_where_its_own_block_puts_it() {
         // EOP bit 5 EOP bit 0 EOP
         // bit 1. The F2 block names no flag of its own: a
-        // finished operation there is one whose busy flag has cleared (:289).
+        // finished operation there is one whose busy flag has cleared.
         //
         // The H7 controller names none either, and for the same reason: its
         // parts report a finished operation by clearing the queue-busy bit. The one H7 family that does
-        // latch a flag is the H7R/S one, EOPF at bit 16 (:100), and that bit is
+        // latch a flag is the H7R/S one, EOPF at bit 16, and that bit is
         // its own rather than the controller's: it is carried by the family.
         assert_eq!(Stm32Controller::F1.completion_bit(), 1 << 5);
         assert_eq!(Stm32Controller::F2.completion_bit(), 0);
@@ -4010,7 +4007,7 @@ mod family_tests {
         // LOCK bit 7 and bit 31,
         // bit 0. The Lx block has two locks, PELOCK at bit 0 and
         // PRGLOCK at bit 1: the program memory opens only when
-        // both are clear (:1108, :1128). Bit 7 is part of a sector number on the
+        // both are clear. Bit 7 is part of a sector number on the
         // blocks that take one in the control register, so a fixed position
         // there would read a locked part as unlocked.
         assert_eq!(Stm32Controller::F1.lock_bit(), 1 << 7);
@@ -4954,8 +4951,8 @@ mod control_word_tests {
 
     /// The numbers a part whose encoder masks the parallelism field out and
     /// shifts the start bit down with it carries: the number starts at bit 6. Its block reports through `ISR` at `0x24` and
-    /// acknowledges its flags at `0x28` (`:71`, `:74`), and it is the part that
-    /// latches an end-of-operation flag, `EOPF` at bit 16 (`:100`).
+    /// acknowledges its flags at `0x28`, and it is the part that
+    /// latches an end-of-operation flag, `EOPF` at bit 16.
     fn drops_the_parallelism_field() -> FamilyControl {
         FamilyControl {
             start_bit: 5,
@@ -5086,7 +5083,7 @@ mod control_word_tests {
     #[test]
     fn the_part_that_latches_completion_is_waited_on_at_its_own_bit() {
         // The two parts differ in how the wait ends: one latches EOPF at bit 16, the other reports a finished operation by clearing
-        // its queue-busy flag (`:394`).
+        // its queue-busy flag.
         let latched = family(drops_the_parallelism_field(), 1, 0, 8192).registers();
         assert_eq!(latched.completion_bit, 1 << 16);
         assert_eq!(latched.status_clear(), 0x1F3F_0000);
@@ -5099,7 +5096,7 @@ mod control_word_tests {
     #[test]
     fn a_part_whose_banks_have_a_block_each_numbers_from_that_banks_first_sector() {
         // The second bank is selected by the block the operation is armed on, and its sector number counts from
-        // that bank's first sector (`:1001`), so the word written there is the
+        // that bank's first sector, so the word written there is the
         // first sector's, not the ninth one's.
         let family = family(keeps_the_parallelism_field(), 2, 0x100, 131_072);
         let bank = family
