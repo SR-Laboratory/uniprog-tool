@@ -466,6 +466,18 @@ fn decode_spi_transact(op: &Value) -> Result<SpiTransact, (i32, String)> {
     let Ok(read_len) = usize::try_from(read_len) else {
         return Err((INVALID_PARAMS, "read_len does not fit usize".to_string()));
     };
+    // The length becomes an allocation and a transfer count, so it is bounded
+    // here rather than at the allocation: a frame asking for a terabyte is a
+    // request to die, not a request to serve.
+    if read_len > upt_devices::target::MAX_TRANSFER_BYTES {
+        return Err((
+            INVALID_PARAMS,
+            format!(
+                "read_len {read_len} exceeds the transfer limit {}",
+                upt_devices::target::MAX_TRANSFER_BYTES
+            ),
+        ));
+    }
 
     let write_bytes = STANDARD
         .decode(write_b64)
@@ -1163,6 +1175,7 @@ fn handle_swd_program_internal(
     op: &Value,
     adapter: &Ch347Swd,
     slot: &Option<PortShape>,
+    data: &[u8],
     events: &mut dyn Write,
 ) -> Value {
     let shape = match shape_or_error(slot) {
@@ -1172,11 +1185,34 @@ fn handle_swd_program_internal(
     let Some(address) = decode_address(op) else {
         return error_response(id, INVALID_PARAMS, "missing or unreadable address");
     };
-    let Some(data_b64) = op.get("data_b64").and_then(Value::as_str) else {
-        return error_response(id, INVALID_PARAMS, "missing data_b64");
-    };
-    let Ok(bytes) = STANDARD.decode(data_b64) else {
-        return error_response(id, INVALID_PARAMS, "data_b64 is not valid base64");
+    // The image arrives beside the JSON when the client sends one; the older
+    // base64 field is still read, so a client that has not moved yet works.
+    let bytes = if !data.is_empty() {
+        if let Some(declared) = op
+            .get("data")
+            .and_then(|value| value.get("inline"))
+            .and_then(Value::as_u64)
+        {
+            if declared as usize != data.len() {
+                return error_response(
+                    id,
+                    INVALID_PARAMS,
+                    format!(
+                        "the frame carries {} data bytes but declares {declared}",
+                        data.len()
+                    ),
+                );
+            }
+        }
+        data.to_vec()
+    } else {
+        let Some(data_b64) = op.get("data_b64").and_then(Value::as_str) else {
+            return error_response(id, INVALID_PARAMS, "missing data_b64");
+        };
+        let Ok(decoded) = STANDARD.decode(data_b64) else {
+            return error_response(id, INVALID_PARAMS, "data_b64 is not valid base64");
+        };
+        decoded
     };
     let page_size = match decode_page_size(op) {
         Ok(page_size) => page_size,
@@ -1395,17 +1431,17 @@ fn main() {
             }
             continue;
         };
-        // No method reads a data segment yet. Answering such a frame rather
-        // than dropping it keeps the stream aligned and tells the caller its
-        // bytes reached nothing.
-        if !data.is_empty() {
+        let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+        // Programming is the one method whose bytes travel beside the JSON.
+        // Answering any other frame that carries a data segment keeps the
+        // stream aligned and tells the caller its bytes reached nothing.
+        if !data.is_empty() && method != "swd_program_internal" {
             let failure = error_response(id, INVALID_PARAMS, "this method takes no data segment");
             if !reply(&mut writer, &failure) {
                 break;
             }
             continue;
         }
-        let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
         // A handler that panics would otherwise end the process, and the client
@@ -1498,6 +1534,7 @@ fn main() {
                                     &op,
                                     adapter,
                                     shape,
+                                    &data,
                                     &mut writer,
                                 ),
                                 "swd_erase_internal" => {

@@ -1811,10 +1811,14 @@ fn parked_external_flash(family: &str) -> String {
 /// A page size that arrived from the caller, or why it cannot be used.
 ///
 /// The span an erase or a write covers is rounded by this number, so a zero
-/// would divide by it.
+/// would divide by it, and a page larger than a megabyte describes no part this
+/// program can program.
 fn checked_page_size(page_size: usize) -> Result<usize, String> {
     if page_size == 0 {
         return Err("页大小必须大于 0".to_string());
+    }
+    if page_size > 1024 * 1024 {
+        return Err(format!("页大小 {page_size} 超过 1 MiB，不是这颗器件的页"));
     }
     Ok(page_size)
 }
@@ -2121,6 +2125,12 @@ async fn swd_flash_erase(
         // reset of the part per chunk.
         let description = plan.family.as_ref().map(sidecar_family);
         let page = checked_page_size(page_size)?;
+        if length > upt_devices::target::MAX_TRANSFER_BYTES {
+            return Err(format!(
+                "擦除长度 {length} 超过单次上限 {}",
+                upt_devices::target::MAX_TRANSFER_BYTES
+            ));
+        }
         router
             .swd_erase_internal_with_progress(
                 &selection.adapter,
@@ -2213,6 +2223,15 @@ async fn swd_flash_write(
         // error. The span being written is erased first, in one request: the
         // sidecar reports each page while it erases.
         let span = bytes.len().div_ceil(page) * page;
+        if span > upt_devices::target::MAX_TRANSFER_BYTES {
+            return Err(format!(
+                "写入范围 {span} 超过单次上限 {}",
+                upt_devices::target::MAX_TRANSFER_BYTES
+            ));
+        }
+        address
+            .checked_add(span as u32)
+            .ok_or_else(|| "写入范围超出地址空间".to_string())?;
         router
             .swd_erase_internal_with_progress(
                 &selection.adapter,

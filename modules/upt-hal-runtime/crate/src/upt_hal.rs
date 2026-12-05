@@ -31,6 +31,14 @@ const ERR_BUSY: i32 = -32002;
 /// one complete payload and `recv` returns the next complete payload.
 pub trait SidecarTransport: Send {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
+    /// Send one frame whose JSON travels with a data segment beside it.
+    ///
+    /// A transport that cannot carry the second section says so rather than
+    /// dropping it: a caller that believes its bytes travelled is worse off
+    /// than one that gets an error.
+    fn send_with_data(&mut self, _json: &[u8], _data: &[u8]) -> Result<(), String> {
+        Err("this transport cannot carry a data segment".to_string())
+    }
     fn recv(&mut self) -> Result<Vec<u8>, String>;
 }
 
@@ -517,16 +525,52 @@ impl SidecarClient {
         page_size: usize,
         family: Option<&FlashFamily>,
     ) -> Result<usize, String> {
+        self.program_internal(
+            session_id,
+            address,
+            data,
+            page_size,
+            family,
+            false,
+            &mut |_| {},
+        )
+    }
+
+    /// One programming request, with its bytes in the frame's data segment.
+    ///
+    /// The image no longer travels base64-encoded inside the JSON: that spent a
+    /// third more bytes on the wire and two copies on each side. The JSON
+    /// declares the length it sends and the sidecar checks the two agree before
+    /// it writes anything.
+    #[allow(clippy::too_many_arguments)] // each argument is one parameter of the request
+    fn program_internal(
+        &mut self,
+        session_id: &str,
+        address: u32,
+        data: &[u8],
+        page_size: usize,
+        family: Option<&FlashFamily>,
+        progress: bool,
+        on_event: &mut dyn FnMut(&Value),
+    ) -> Result<usize, String> {
         let mut op = json!({
             "op": "swd_program_internal",
             "address": address,
-            "data_b64": STANDARD.encode(data),
             "page_size": page_size,
+            "data": { "inline": data.len() },
         });
+        if progress {
+            op["progress"] = json!(true);
+        }
         if let Some(family) = family {
             op["family"] = family.to_op();
         }
-        let result = self.execute(session_id, &op)?;
+        let result = self.request_with_data_and_events(
+            "execute",
+            json!({ "session_id": session_id, "op": op }),
+            data,
+            on_event,
+        )?;
         Ok(result.get("written").and_then(Value::as_u64).unwrap_or(0) as usize)
     }
 
@@ -565,19 +609,16 @@ impl SidecarClient {
         family: Option<&FlashFamily>,
         on_progress: &mut dyn FnMut(usize, usize),
     ) -> Result<usize, String> {
-        let mut op = json!({
-            "op": "swd_program_internal",
-            "address": address,
-            "data_b64": STANDARD.encode(data),
-            "page_size": page_size,
-            "progress": true,
-        });
-        if let Some(family) = family {
-            op["family"] = family.to_op();
-        }
         let mut events = |event: &Value| report_progress(event, on_progress);
-        let result = self.execute_with_events(session_id, &op, &mut events)?;
-        Ok(result.get("written").and_then(Value::as_u64).unwrap_or(0) as usize)
+        self.program_internal(
+            session_id,
+            address,
+            data,
+            page_size,
+            family,
+            true,
+            &mut events,
+        )
     }
 
     /// Move bytes through the target's own SPI bridge.
@@ -624,15 +665,33 @@ impl SidecarClient {
         params: Value,
         events: &mut dyn FnMut(&Value),
     ) -> Result<Value, String> {
+        self.request_with_data_and_events(method, params, &[], events)
+    }
+
+    /// Send one request whose JSON carries a data segment, and read until its
+    /// own answer arrives.
+    fn request_with_data_and_events(
+        &mut self,
+        method: &str,
+        params: Value,
+        data: &[u8],
+        events: &mut dyn FnMut(&Value),
+    ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
 
         let request = json!({ "id": id, "method": method, "params": params });
         let payload = serde_json::to_vec(&request)
             .map_err(|e| format!("failed to encode '{method}' request: {e}"))?;
-        self.transport
-            .send(&payload)
-            .map_err(|e| format!("failed to send '{method}' request: {e}"))?;
+        if data.is_empty() {
+            self.transport
+                .send(&payload)
+                .map_err(|e| format!("failed to send '{method}' request: {e}"))?;
+        } else {
+            self.transport
+                .send_with_data(&payload, data)
+                .map_err(|e| format!("failed to send '{method}' request: {e}"))?;
+        }
 
         loop {
             let response_payload = self
@@ -729,6 +788,14 @@ impl SidecarTransport for ChildTransport {
             .as_mut()
             .ok_or_else(|| "sidecar stdin is not connected".to_string())?;
         frame::write_frame(stdin, bytes)
+    }
+
+    fn send_with_data(&mut self, json: &[u8], data: &[u8]) -> Result<(), String> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "sidecar stdin is not connected".to_string())?;
+        frame::write_frame_with_data(stdin, json, data)
     }
 
     fn recv(&mut self) -> Result<Vec<u8>, String> {
@@ -885,7 +952,16 @@ pub mod frame {
 
     /// Write one complete frame to `writer`.
     pub fn write_frame<W: Write>(writer: &mut W, json: &[u8]) -> Result<(), String> {
-        let frame = encode(json, &[])?;
+        write_frame_with_data(writer, json, &[])
+    }
+
+    /// Write one frame whose JSON carries a data segment beside it.
+    pub fn write_frame_with_data<W: Write>(
+        writer: &mut W,
+        json: &[u8],
+        data: &[u8],
+    ) -> Result<(), String> {
+        let frame = encode(json, data)?;
         writer
             .write_all(&frame)
             .map_err(|e| format!("failed to write frame: {e}"))
