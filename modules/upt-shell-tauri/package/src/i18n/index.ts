@@ -281,7 +281,6 @@ const zh: MessageRecord = {
   'log.lines': '行',
 
   // Status bar
-  'status.programmerFail': '编程器失败',
   'status.chipRuleFail': '芯片规则失败',
   'status.connected': '已连接',
   'status.disconnected': '未连接',
@@ -565,7 +564,6 @@ const en: MessageRecord = {
   'log.lines': 'lines',
 
   // Status bar
-  'status.programmerFail': 'Programmer Fail',
   'status.chipRuleFail': 'Chip Rule Fail',
   'status.connected': 'Connected',
   'status.disconnected': 'Disconnected',

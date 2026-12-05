@@ -7,6 +7,20 @@ export type ThemeMode = 'dark' | 'light' | 'system'
 
 export const VCC_LEVELS_MV = [1200, 1800, 2500, 3300] as const
 
+/// The steps a run may contain, in the order the UI offers them.
+export const AUTO_STEP_KEYS = ['read', 'erase', 'blankCheck', 'write', 'verify'] as const
+
+export type AutoStepKey = (typeof AUTO_STEP_KEYS)[number]
+
+/// Read a stored order, dropping anything that is no longer a step.
+export function parseAutoOrder(value: string): AutoStepKey[] {
+  const valid = new Set<string>(AUTO_STEP_KEYS)
+  return value
+    .split(',')
+    .map((step) => step.trim())
+    .filter((step): step is AutoStepKey => valid.has(step))
+}
+
 export const DEFAULT_SETTINGS = {
   language: 'zh' as Locale,
   theme: 'dark' as ThemeMode,

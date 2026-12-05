@@ -1,7 +1,7 @@
 import { call, onEvent, onProgress, type UnlistenFn } from '@/services/ipc'
 import { swdDetectChip, swdFlashErase, swdFlashVerify, swdFlashWrite } from '@/services/swd'
 import { useProgStore, type DetectedChipInfo, formatBytes } from '@/stores/prog'
-import { useSettingsStore } from '@/stores/settings'
+import { parseAutoOrder, useSettingsStore, type AutoStepKey } from '@/stores/settings'
 
 export function useSpiNor() {
   const store = useProgStore()
@@ -1120,14 +1120,8 @@ export function useSpiNor() {
   }
 
   // ── 自动操作 ────────────────────────────────────────────────────────────────
-  type AutoStepKey = 'read' | 'erase' | 'blankCheck' | 'write' | 'verify'
-
   function selectedAutoSteps(): AutoStepKey[] {
-    const valid = new Set<AutoStepKey>(['read', 'erase', 'blankCheck', 'write', 'verify'])
-    return settings.autoOrder
-      .split(',')
-      .map((step) => step.trim())
-      .filter((step): step is AutoStepKey => valid.has(step as AutoStepKey))
+    return parseAutoOrder(settings.autoOrder)
   }
 
   async function runAuto(): Promise<boolean> {

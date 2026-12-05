@@ -61,10 +61,17 @@ if (stale) {
   }
 }
 
-if (!fs.existsSync(chiplib)) {
-  if (run(process.execPath, [path.join(root, 'tools', 'compile-chipdb.mjs'), '--output', chiplib], root) !== 0) {
-    fail('the chip database could not be compiled')
-  }
+// Compile every run: a stale bin would let the check pass against a database
+// that no longer matches the sources, and --require-families turns an
+// incomplete family into a failure instead of a zero.
+if (
+  run(
+    process.execPath,
+    [path.join(root, 'tools', 'compile-chipdb.mjs'), '--output', chiplib, '--require-families'],
+    root,
+  ) !== 0
+) {
+  fail('the chip database could not be compiled')
 }
 
 const extra = process.argv.slice(2)

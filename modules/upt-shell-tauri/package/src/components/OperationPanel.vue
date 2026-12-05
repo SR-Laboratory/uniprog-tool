@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, watch } from 'vue'
 import { useProgStore, formatBytes } from '@/stores/prog'
-import { useSettingsStore } from '@/stores/settings'
+import { useSettingsStore, VCC_LEVELS_MV } from '@/stores/settings'
 import { useSpiNor } from '@/services/spiNor'
 import { t } from '@/i18n'
 import UiSelect, { type UiOption } from '@/components/UiSelect.vue'
@@ -116,7 +116,7 @@ const nandOtpPage = ref(0)
 const nandAdvancedOpen = ref(false)
 
 // VCC 输出（高危功能，默认关闭）
-const vccVoltageOptions: UiOption[] = [1200, 1800, 2500, 3300].map((mv) => ({
+const vccVoltageOptions: UiOption[] = (VCC_LEVELS_MV as readonly number[]).map((mv) => ({
   value: mv,
   label: `${(mv / 1000).toFixed(1)} V`,
 }))
@@ -144,7 +144,7 @@ function disableVccOutput() {
 function onVccTargetChange(value: string | number) {
   if (store.vccOutputEnabled || store.vccFollowChip || store.isRunning) return
   const target = Number(value)
-  if (![1200, 1800, 2500, 3300].includes(target)) return
+    if (!(VCC_LEVELS_MV as readonly number[]).includes(target)) return
   const old = voltageLabel.value
   const next = (target / 1000).toFixed(1)
   store.vccTargetMv = target
@@ -1009,13 +1009,6 @@ onMounted(async () => {
   padding: 4px 0;
 }
 
-.chip-placeholder--error {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--color-danger);
-}
-
 .toggle-row {
   display: flex;
   align-items: center;
@@ -1088,52 +1081,9 @@ onMounted(async () => {
   font-family: var(--font-sans);
 }
 
-.vcc-box {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 8px;
-  background: var(--bg-surface);
-}
 .vcc-power-btn {
   margin-top: 6px;
 }
-.vcc-box.vcc-active {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-}
-
-.vcc-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.vcc-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.vcc-toggle {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  padding: 4px 10px;
-  cursor: pointer;
-}
-.vcc-toggle:hover {
-  border-color: var(--border-focus);
-}
-.vcc-toggle.is-on {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-  color: var(--color-danger);
-  font-weight: 600;
-}
-
 .vcc-status {
   font-family: var(--font-mono);
   font-size: 11px;

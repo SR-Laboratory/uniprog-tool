@@ -6,15 +6,13 @@ import { t } from '@/i18n'
 const store = useProgStore()
 
 const statusColor = computed(() => {
-  if (store.detectStatus === 'programmer_fail' || store.detectStatus === 'chip_rule_fail')
-    return 'var(--color-danger)'
+  if (store.detectStatus === 'chip_rule_fail') return 'var(--color-danger)'
   if (store.status === 'running') return 'var(--color-info)'
   if (store.status === 'success') return 'var(--accent)'
   return 'var(--color-danger)'
 })
 
 const statusLabel = computed(() => {
-  if (store.detectStatus === 'programmer_fail') return t('status.programmerFail')
   if (store.detectStatus === 'chip_rule_fail') return t('status.chipRuleFail')
   if (store.isRunning) return store.currentOp
   if (store.status === 'success') return t('status.connected')

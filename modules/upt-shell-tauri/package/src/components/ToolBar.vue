@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 
 import { useProgStore } from '@/stores/prog'
 
-import { useSettingsStore } from '@/stores/settings'
+import { AUTO_STEP_KEYS, parseAutoOrder, useSettingsStore, type AutoStepKey } from '@/stores/settings'
 
 import { useSpiNor } from '@/services/spiNor'
 
@@ -48,10 +48,6 @@ const showSettings = ref(false)
 
 const showAbout = ref(false)
 
-const AUTO_STEP_KEYS = ['read', 'erase', 'blankCheck', 'write', 'verify'] as const
-
-type AutoStepKey = (typeof AUTO_STEP_KEYS)[number]
-
 const autoStepLabels: Record<AutoStepKey, string> = {
   read: t('auto.stepRead'),
 
@@ -62,18 +58,6 @@ const autoStepLabels: Record<AutoStepKey, string> = {
   write: t('auto.stepWrite'),
 
   verify: t('auto.stepVerify'),
-}
-
-function parseAutoOrder(value: string): AutoStepKey[] {
-  const valid = new Set<string>(AUTO_STEP_KEYS)
-
-  return value
-
-    .split(',')
-
-    .map((step) => step.trim())
-
-    .filter((step): step is AutoStepKey => valid.has(step))
 }
 
 interface AutoEntry {

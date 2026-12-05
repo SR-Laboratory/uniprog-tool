@@ -2,7 +2,7 @@ import { ref, shallowRef, computed, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { call, onEvent } from '@/services/ipc'
 import { t } from '@/i18n'
-import { useSettingsStore } from '@/stores/settings'
+import { useSettingsStore, VCC_LEVELS_MV } from '@/stores/settings'
 import type { SwdModelChoice } from '@/services/swd'
 
 export interface DetectedChipInfo {
@@ -52,7 +52,7 @@ export interface ProgrammerCandidate {
 }
 
 export type OperationStatus = 'idle' | 'running' | 'success' | 'error'
-export type DetectStatus = 'idle' | 'detecting' | 'success' | 'programmer_fail' | 'chip_rule_fail'
+export type DetectStatus = 'idle' | 'detecting' | 'success' | 'chip_rule_fail'
 
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B'
@@ -121,14 +121,13 @@ export const useProgStore = defineStore('prog', () => {
   }
 
   const swdTarget = ref<SwdTarget | null>(null)
-  const VCC_LEVELS = [1200, 1800, 2500, 3300]
   const vccChipMv = computed<number | null>(() => {
     const vcc = chipDetails.value?.vcc
     if (!vcc) return null
     const value = Number.parseFloat(vcc)
     if (Number.isNaN(value)) return null
     const mv = Math.round(value * 1000)
-    return VCC_LEVELS.includes(mv) ? mv : null
+    return (VCC_LEVELS_MV as readonly number[]).includes(mv) ? mv : null
   })
 
   watch(vccChipMv, (mv) => {
