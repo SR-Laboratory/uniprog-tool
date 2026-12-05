@@ -2282,6 +2282,23 @@ impl<'a> InternalFlash<'a> {
         data: &[u8],
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<(), SwdError> {
+        self.program_via_core_until(address, data, &mut |done, total| {
+            progress(done, total);
+            true
+        })
+    }
+
+    /// `program_via_core` that can be stopped between programming steps.
+    ///
+    /// The callback returns whether to go on. A caller that answers `false` gets
+    /// a `cancelled` error after the step that just finished, so the part is
+    /// never left between two stores of one step.
+    pub fn program_via_core_until(
+        &mut self,
+        address: u32,
+        data: &[u8],
+        progress: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> Result<(), SwdError> {
         if data.is_empty() {
             return Ok(());
         }
@@ -2406,7 +2423,12 @@ impl<'a> InternalFlash<'a> {
 
             self.wait_end(registers)?;
             offset += step.bytes;
-            progress(offset, data.len());
+            if !progress(offset, data.len()) {
+                return Err(SwdError::new(
+                    "cancelled",
+                    format!("programming stopped after {offset} of {} bytes", data.len()),
+                ));
+            }
         }
 
         // Something has to confirm the part actually ran the routine. Releasing a
@@ -2451,6 +2473,23 @@ impl<'a> InternalFlash<'a> {
         length: usize,
         progress: &mut dyn FnMut(usize, usize),
     ) -> Result<(), SwdError> {
+        self.erase_range_until(address, length, &mut |done, total| {
+            progress(done, total);
+            true
+        })
+    }
+
+    /// `erase_range` that can be stopped between erase units.
+    ///
+    /// The callback returns whether to go on. A caller that answers `false` gets
+    /// a `cancelled` error after the unit that just finished, so the part is
+    /// never left with a half-programmed controller.
+    pub fn erase_range_until(
+        &mut self,
+        address: u32,
+        length: usize,
+        progress: &mut dyn FnMut(usize, usize) -> bool,
+    ) -> Result<(), SwdError> {
         // The step is the erase unit the run is in, which the arrangement
         // decides twice over: a two-bank part erases in half the bytes, and a
         // stepped part's sectors are not one size, so stepping by a single
@@ -2462,7 +2501,12 @@ impl<'a> InternalFlash<'a> {
             let step = layout.step_from(current)?;
             self.erase_page(current)?;
             offset += step;
-            progress(offset.min(length), length);
+            if !progress(offset.min(length), length) {
+                return Err(SwdError::new(
+                    "cancelled",
+                    format!("the erase stopped after 0x{current:08X}"),
+                ));
+            }
         }
         Ok(())
     }
@@ -3012,6 +3056,23 @@ pub(crate) mod tests {
             .filter(|(at, value)| *at == control && *value != 0 && *value & CONTROL_START == 0)
             .count();
         assert_eq!(selects, 3);
+    }
+
+    #[test]
+    fn an_erase_stops_between_units_when_the_caller_says_so() {
+        // Progress is also the only place a long operation can be stopped
+        // without leaving the controller armed, so the callback's answer is
+        // what turns into the `cancelled` error a deadline reports.
+        let port = FakePort::default();
+        let (outcome, writes) = port.run(|flash| {
+            flash.erase_range_until(0x0800_0000, 4096, &mut |done, total| {
+                assert!(done > 0 && done <= total, "{done} of {total}");
+                false
+            })
+        });
+        let error = outcome.expect_err("the caller stopped the erase");
+        assert_eq!(error.operation, "cancelled", "{error}");
+        assert!(!writes.is_empty(), "one unit ran before the stop");
     }
 
     #[test]

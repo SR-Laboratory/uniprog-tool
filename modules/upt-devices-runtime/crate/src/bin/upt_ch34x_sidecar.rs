@@ -574,12 +574,18 @@ fn shape_or_error(shape: &Option<PortShape>) -> Result<PortShape, (i32, String)>
 }
 
 fn swd_error(id: u64, what: &str, error: swd::SwdError) -> Value {
-    let kind = match what {
-        "halt" => "halt_failed",
-        "program" => "program_failed",
-        "erase" => "erase_failed",
-        "identify" => "identify_failed",
-        _ => "internal",
+    let kind = if error.operation == "cancelled" {
+        // The operation did not fail; it was stopped on purpose, so the caller
+        // is told it may try again.
+        "timeout"
+    } else {
+        match what {
+            "halt" => "halt_failed",
+            "program" => "program_failed",
+            "erase" => "erase_failed",
+            "identify" => "identify_failed",
+            _ => "internal",
+        }
     };
     error_body(
         id,
@@ -588,6 +594,25 @@ fn swd_error(id: u64, what: &str, error: swd::SwdError) -> Value {
         format!("{what} failed: {error}"),
         json!({ "stage": what }),
     )
+}
+
+/// How long an operation may run before it is stopped between its own units.
+const DEFAULT_ERASE_DEADLINE_MS: u64 = 120_000;
+const DEFAULT_PROGRAM_DEADLINE_MS: u64 = 300_000;
+
+/// The moment past which an operation is stopped between units.
+///
+/// The caller may name its own deadline; without one the operation's default
+/// applies, and a deadline of zero means no limit.
+fn deadline_for(op: &Value, default_ms: u64) -> Option<std::time::Instant> {
+    let ms = op
+        .get("deadline_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(default_ms);
+    if ms == 0 {
+        return None;
+    }
+    Some(std::time::Instant::now() + std::time::Duration::from_millis(ms))
 }
 
 fn handle_swd_enter(id: u64, op: &Value, adapter: &Ch347Swd) -> Value {
@@ -1169,12 +1194,17 @@ fn handle_swd_erase_internal(
     // caller asked for it: a client that reads one reply per request would take
     // the first event for its answer.
     let progress = op.get("progress").and_then(Value::as_bool).unwrap_or(false);
+    let deadline = deadline_for(op, DEFAULT_ERASE_DEADLINE_MS);
     let mut report = |done: usize, total: usize| {
         if progress {
             emit_progress(events, id, done, total);
         }
+        match deadline {
+            Some(at) => std::time::Instant::now() < at,
+            None => true,
+        }
     };
-    match flash.erase_range(address, length, &mut report) {
+    match flash.erase_range_until(address, length, &mut report) {
         Ok(()) => success_response(id, json!({ "erased": length })),
         Err(error) => swd_error(id, "erase", error),
     }
@@ -1284,12 +1314,17 @@ fn handle_swd_program_internal(
         };
         flash.set_second_bank(second_bank);
         let progress = op.get("progress").and_then(Value::as_bool).unwrap_or(false);
+        let deadline = deadline_for(op, DEFAULT_PROGRAM_DEADLINE_MS);
         let mut report = |done: usize, total: usize| {
             if progress {
                 emit_progress(events, id, done, total);
             }
+            match deadline {
+                Some(at) => std::time::Instant::now() < at,
+                None => true,
+            }
         };
-        flash.program_via_core(address, &bytes, &mut report)
+        flash.program_via_core_until(address, &bytes, &mut report)
     };
 
     // Restart the part either way: it was stopped part way through a routine,

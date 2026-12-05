@@ -21,6 +21,10 @@ pub const SIDECAR_PROTOCOL_VERSION: u32 = 1;
 /// The version this build speaks: two lengths in the frame, codes in the
 /// errors, events during an operation, and bytes beside the JSON.
 pub const PULSAR_PROTOCOL_VERSION: u32 = 2;
+/// How long an erase may run before the sidecar stops it between erase units.
+pub const ERASE_DEADLINE_MS: u64 = 120_000;
+/// The same for a program run, which is slower per byte.
+pub const PROGRAM_DEADLINE_MS: u64 = 300_000;
 
 /// Error code returned by sidecars when a capability was not declared.
 const ERR_CAPABILITY_NOT_EXPOSED: i32 = -32001;
@@ -591,6 +595,7 @@ impl SidecarClient {
             "address": address,
             "length": length,
             "page_size": page_size,
+            "deadline_ms": ERASE_DEADLINE_MS,
         });
         if let Some(family) = family {
             op["family"] = family.to_op();
@@ -644,6 +649,7 @@ impl SidecarClient {
             "address": address,
             "page_size": page_size,
             "data": { "inline": data.len() },
+            "deadline_ms": PROGRAM_DEADLINE_MS,
         });
         if progress {
             op["progress"] = json!(true);
@@ -676,6 +682,7 @@ impl SidecarClient {
             "length": length,
             "page_size": page_size,
             "progress": true,
+            "deadline_ms": ERASE_DEADLINE_MS,
         });
         if let Some(family) = family {
             op["family"] = family.to_op();
