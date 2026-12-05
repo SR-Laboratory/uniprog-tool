@@ -10,8 +10,6 @@
 //! to this interface incrementally; the Slint shell is written against it from
 //! the start.
 
-use std::path::PathBuf;
-
 use serde::Serialize;
 
 /// Severity for user-visible log/status messages.
@@ -60,10 +58,6 @@ pub enum UiEvent {
     },
     /// Whether a blocking operation is currently running.
     Busy { running: bool },
-    /// The effective theme changed.
-    ThemeChanged { theme: UiTheme },
-    /// The UI language changed (`zh-CN`, `en-US`, ...).
-    LanguageChanged { language: String },
 }
 
 impl UiEvent {
@@ -80,88 +74,14 @@ impl UiEvent {
     }
 }
 
-/// File type filter used by open/save dialogs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileFilter {
-    /// Human-readable filter name, e.g. `Firmware`.
-    pub name: String,
-    /// Extensions without the leading dot, e.g. `["bin", "hex"]`.
-    pub extensions: Vec<String>,
-}
-
-impl FileFilter {
-    pub fn new(
-        name: impl Into<String>,
-        extensions: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            extensions: extensions.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-/// Style hint for a modal confirmation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ConfirmKind {
-    #[default]
-    Info,
-    Warning,
-    Danger,
-}
-
-/// A blocking yes/no question shown by the shell.
-#[derive(Clone, Debug)]
-pub struct ConfirmRequest {
-    pub title: String,
-    pub message: String,
-    pub confirm_label: String,
-    pub cancel_label: String,
-    pub kind: ConfirmKind,
-}
-
-impl ConfirmRequest {
-    pub fn new(title: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            message: message.into(),
-            confirm_label: "确认".to_string(),
-            cancel_label: "取消".to_string(),
-            kind: ConfirmKind::Info,
-        }
-    }
-
-    pub fn danger(mut self) -> Self {
-        self.kind = ConfirmKind::Danger;
-        self
-    }
-}
-
 /// The single service a UI shell implements for core code.
 ///
 /// All methods must be callable from any thread. Implementations that own an
-/// event loop (Tauri, Slint) should translate calls into a thread-safe message
-/// and return immediately; the blocking dialog methods are only called from
-/// the shell's own UI thread.
+/// event loop (Tauri, Slint) translate calls into a thread-safe message and
+/// return immediately.
 pub trait UiHost: Send + Sync {
     /// Push an event to the shell. Must not block.
     fn emit(&self, event: UiEvent);
-
-    /// Ask the user a yes/no question.
-    fn confirm(&self, request: ConfirmRequest) -> bool;
-
-    /// Show an open-file dialog; `Ok(None)` means the user cancelled.
-    fn open_file(&self, filters: &[FileFilter]) -> Result<Option<PathBuf>, String>;
-
-    /// Show a save-file dialog; `Ok(None)` means the user cancelled.
-    fn save_file(
-        &self,
-        filters: &[FileFilter],
-        default_name: &str,
-    ) -> Result<Option<PathBuf>, String>;
-
-    /// Open a URL in the system browser.
-    fn open_external(&self, url: &str) -> Result<(), String>;
 
     /// Current theme preference. Defaults to [`UiTheme::System`].
     fn theme(&self) -> UiTheme {
@@ -181,24 +101,4 @@ pub struct NullUiHost;
 
 impl UiHost for NullUiHost {
     fn emit(&self, _event: UiEvent) {}
-
-    fn confirm(&self, _request: ConfirmRequest) -> bool {
-        false
-    }
-
-    fn open_file(&self, _filters: &[FileFilter]) -> Result<Option<PathBuf>, String> {
-        Ok(None)
-    }
-
-    fn save_file(
-        &self,
-        _filters: &[FileFilter],
-        _default_name: &str,
-    ) -> Result<Option<PathBuf>, String> {
-        Ok(None)
-    }
-
-    fn open_external(&self, _url: &str) -> Result<(), String> {
-        Ok(())
-    }
 }

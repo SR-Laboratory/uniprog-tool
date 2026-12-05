@@ -497,7 +497,6 @@ fn apply_ui_event(window: &MainWindow, event: UiEvent) {
         UiEvent::Busy { running } => {
             window.set_busy(running);
         }
-        UiEvent::ThemeChanged { .. } | UiEvent::LanguageChanged { .. } => {}
     }
 }
 

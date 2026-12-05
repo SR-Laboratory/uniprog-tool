@@ -6,14 +6,12 @@
 //! behaviour; business commands run after `setup`, so their progress reaches
 //! the WebView normally.
 
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::l0_core::ui::{ConfirmRequest, FileFilter, UiEvent, UiHost, UiLogLevel, UiTheme};
-use crate::ui_dialogs as dialogs;
+use crate::l0_core::ui::{UiEvent, UiHost, UiLogLevel, UiTheme};
 
 #[derive(Clone, Serialize)]
 struct StatusEvent {
@@ -42,16 +40,6 @@ struct ProgressEvent {
 #[derive(Clone, Serialize)]
 struct BusyEvent {
     running: bool,
-}
-
-#[derive(Clone, Serialize)]
-struct ThemeEvent {
-    theme: UiTheme,
-}
-
-#[derive(Clone, Serialize)]
-struct LanguageEvent {
-    language: String,
 }
 
 /// Tauri-backed UI host. The handle is installed by the Tauri setup hook.
@@ -112,34 +100,7 @@ impl UiHost for TauriUiHost {
             UiEvent::Busy { running } => {
                 let _ = app.emit("ui_busy", BusyEvent { running });
             }
-            UiEvent::ThemeChanged { theme } => {
-                let _ = app.emit("ui_theme_changed", ThemeEvent { theme });
-            }
-            UiEvent::LanguageChanged { language } => {
-                let _ = app.emit("ui_language_changed", LanguageEvent { language });
-            }
         }
-    }
-
-    fn confirm(&self, _request: ConfirmRequest) -> bool {
-        // Native Tauri confirmation dialogs arrive with the dialog layer port.
-        false
-    }
-
-    fn open_file(&self, _filters: &[FileFilter]) -> Result<Option<PathBuf>, String> {
-        dialogs::open_file().map(|path| path.map(PathBuf::from))
-    }
-
-    fn save_file(
-        &self,
-        _filters: &[FileFilter],
-        default_name: &str,
-    ) -> Result<Option<PathBuf>, String> {
-        dialogs::save_file(default_name, "bin").map(|path| path.map(PathBuf::from))
-    }
-
-    fn open_external(&self, url: &str) -> Result<(), String> {
-        open::that(url).map_err(|error| format!("打开链接失败 {url}: {error}"))
     }
 
     fn theme(&self) -> UiTheme {

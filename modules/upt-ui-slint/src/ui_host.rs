@@ -5,10 +5,9 @@
 //! a standard channel; [`crate::ui_slint::run`] drains it from a Slint timer on
 //! the UI thread and applies the resulting property updates there.
 
-use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
-use crate::l0_core::ui::{ConfirmRequest, FileFilter, UiEvent, UiHost, UiTheme};
+use crate::l0_core::ui::{UiEvent, UiHost, UiTheme};
 
 /// UI service passed to `boot_with_ui` by the Slint shell.
 pub struct SlintUiHost {
@@ -36,28 +35,6 @@ impl UiHost for SlintUiHost {
     fn emit(&self, event: UiEvent) {
         // Core keeps running even if the UI has already closed.
         let _ = self.sender.send(event);
-    }
-
-    fn confirm(&self, _request: ConfirmRequest) -> bool {
-        // Slint confirmation dialogs are added together with the first
-        // destructive operations.
-        false
-    }
-
-    fn open_file(&self, _filters: &[FileFilter]) -> Result<Option<PathBuf>, String> {
-        crate::ui_dialogs::open_file().map(|path| path.map(PathBuf::from))
-    }
-
-    fn save_file(
-        &self,
-        _filters: &[FileFilter],
-        default_name: &str,
-    ) -> Result<Option<PathBuf>, String> {
-        crate::ui_dialogs::save_file(default_name, "bin").map(|path| path.map(PathBuf::from))
-    }
-
-    fn open_external(&self, url: &str) -> Result<(), String> {
-        open::that(url).map_err(|error| format!("打开链接失败 {url}: {error}"))
     }
 
     fn theme(&self) -> UiTheme {
