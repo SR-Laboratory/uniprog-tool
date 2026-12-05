@@ -82,7 +82,9 @@ fn error_response(id: u64, code: i32, message: impl Into<String>) -> Value {
 /// rejected outright, so every client of this sidecar fails to connect.
 fn handshake_result() -> Value {
     json!({
-        "protocol_version": 1,
+        "protocol_version": 2,
+        "protocol": { "major": 2, "minor": 0 },
+        "also_supports": [1],
         "name": "upt.chipdb",
         "version": "1.0.0",
         "plugin_api": 1,
@@ -270,13 +272,17 @@ mod tests {
 
     #[test]
     fn handshake_reports_the_protocol_version_the_client_requires() {
-        // `SidecarClient::handshake` refuses a result without
-        // `protocol_version == 1`, so a handshake that omits it makes this
-        // sidecar unusable no matter what else it reports.
+        // `SidecarClient::handshake` reads a major version from `protocol` and
+        // falls back to the older number, so both have to be there and agree.
         let result = handshake_result();
         assert_eq!(
             result.get("protocol_version").and_then(Value::as_u64),
-            Some(1),
+            Some(2),
+            "{result}"
+        );
+        assert_eq!(
+            result.pointer("/protocol/major").and_then(Value::as_u64),
+            Some(2),
             "{result}"
         );
         assert_eq!(result.get("plugin_api").and_then(Value::as_u64), Some(1));
@@ -285,7 +291,7 @@ mod tests {
         let response = success_response(7, result);
         assert_eq!(
             response["result"]["protocol_version"].as_u64(),
-            Some(1),
+            Some(2),
             "{response}"
         );
     }

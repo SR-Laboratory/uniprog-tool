@@ -18,6 +18,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// Current sidecar protocol version.
 pub const SIDECAR_PROTOCOL_VERSION: u32 = 1;
+/// The version this build speaks: two lengths in the frame, codes in the
+/// errors, events during an operation, and bytes beside the JSON.
+pub const PULSAR_PROTOCOL_VERSION: u32 = 2;
 
 /// Error code returned by sidecars when a capability was not declared.
 const ERR_CAPABILITY_NOT_EXPOSED: i32 = -32001;
@@ -306,14 +309,38 @@ impl SidecarClient {
             "capabilities": capabilities,
         });
         let result = self.request("handshake", params)?;
-        let protocol_version = result
-            .get("protocol_version")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "handshake response missing protocol_version".to_string())?;
-        if protocol_version != u64::from(SIDECAR_PROTOCOL_VERSION) {
-            return Err(format!(
-                "unsupported sidecar protocol version {protocol_version} (expected {SIDECAR_PROTOCOL_VERSION})"
-            ));
+        // Pulsar announces itself as a major version; the older single number is
+        // still read, so a sidecar that has not moved yet is accepted on the
+        // version it does report.
+        match result.pointer("/protocol/major").and_then(Value::as_u64) {
+            Some(major) if major == u64::from(PULSAR_PROTOCOL_VERSION) => {}
+            Some(other) => {
+                return Err(format!(
+                    "sidecar speaks protocol {other}, this build speaks {PULSAR_PROTOCOL_VERSION}"
+                ));
+            }
+            None => {
+                let protocol_version = result
+                    .get("protocol_version")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| "handshake response names no protocol".to_string())?;
+                if protocol_version != u64::from(SIDECAR_PROTOCOL_VERSION) {
+                    return Err(format!(
+                        "unsupported sidecar protocol version {protocol_version} (expected {SIDECAR_PROTOCOL_VERSION})"
+                    ));
+                }
+            }
+        }
+        // What the manifest requires has to be there before the first request: a
+        // capability found missing at the handshake is a configuration error;
+        // found missing mid-operation, it is a corrupted chip.
+        if capabilities.spi.is_some() {
+            let Some(spi) = result.pointer("/capabilities/spi") else {
+                return Err("capability_missing: spi".to_string());
+            };
+            if spi.get("max_frame").and_then(Value::as_u64).is_none() {
+                return Err("capability_missing: spi.max_frame".to_string());
+            }
         }
         Ok(())
     }
@@ -1137,7 +1164,20 @@ mod tests {
                 let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
                 let response = match method {
-                    "handshake" => json!({ "id": id, "result": { "protocol_version": 1 } }),
+                    "handshake" => json!({
+                        "id": id,
+                        "result": {
+                            "protocol_version": 2,
+                            "protocol": { "major": 2, "minor": 0 },
+                            "capabilities": {
+                                "spi": {
+                                    "pins": ["CS0", "SCK", "MOSI", "MISO"],
+                                    "max_frame": 4092,
+                                    "max_freq_khz": 60000
+                                }
+                            }
+                        }
+                    }),
                     "probe" => json!({
                         "id": id,
                         "result": {
@@ -1499,5 +1539,44 @@ mod tests {
 
         let ids = thread.join().expect("server thread");
         assert_eq!(ids, vec![1, 2, 3, 4], "open, failed execute, open, retry");
+    }
+
+    fn handshake_against(result: Value) -> Result<(), String> {
+        let PairedTransport { client, mut server } = PairedTransport::new();
+        let thread = thread::spawn(move || {
+            let request: Value =
+                serde_json::from_slice(&server.recv().expect("request")).expect("json");
+            let id = request.get("id").and_then(Value::as_u64).expect("id");
+            let response = json!({ "id": id, "result": result });
+            server
+                .send(&serde_json::to_vec(&response).expect("encode"))
+                .expect("answer");
+        });
+        let mut client = SidecarClient::new(Box::new(client));
+        let outcome = client.handshake("test", "1.0.0", &spi_capabilities());
+        thread.join().expect("server thread");
+        outcome
+    }
+
+    #[test]
+    fn a_pulsar_handshake_is_accepted() {
+        let result = json!({
+            "protocol_version": 2,
+            "protocol": { "major": 2, "minor": 0 },
+            "also_supports": [1],
+            "capabilities": { "spi": { "max_frame": 4092, "max_freq_khz": 60000 } }
+        });
+        assert!(handshake_against(result).is_ok());
+    }
+
+    #[test]
+    fn a_sidecar_without_the_required_capability_fails_at_the_handshake() {
+        let result = json!({
+            "protocol_version": 2,
+            "protocol": { "major": 2, "minor": 0 },
+            "capabilities": {}
+        });
+        let error = handshake_against(result).expect_err("spi is required");
+        assert!(error.contains("capability_missing"), "{error}");
     }
 }

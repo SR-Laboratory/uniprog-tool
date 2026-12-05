@@ -1449,7 +1449,9 @@ fn main() {
                 success_response(
                     id,
                     json!({
-                        "protocol_version": 1,
+                        "protocol_version": 2,
+                        "protocol": { "major": 2, "minor": 0 },
+                        "also_supports": [1],
                         "name": "upt.hal.ch34x-sidecar",
                         "version": "1.0.0",
                         "plugin_api": 1,

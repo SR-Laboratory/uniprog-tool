@@ -334,7 +334,21 @@ fn main() {
                     params.get("name").and_then(Value::as_str).unwrap_or("?"),
                     params.get("version").and_then(Value::as_str).unwrap_or("?")
                 );
-                success_response(id, json!({ "protocol_version": 1 }))
+                success_response(
+                    id,
+                    json!({
+                        "protocol_version": 2,
+                        "protocol": { "major": 2, "minor": 0 },
+                        "also_supports": [1],
+                        "capabilities": {
+                            "spi": {
+                                "pins": ["CS0", "SCK", "MOSI", "MISO"],
+                                "max_frame": 4092,
+                                "max_freq_khz": 60_000
+                            }
+                        }
+                    }),
+                )
             }
             "probe" => {
                 eprintln!("[sidecar_mock] probe");
