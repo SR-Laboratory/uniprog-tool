@@ -31,7 +31,6 @@ const zh: MessageRecord = {
   'action.clearLog': '清空日志',
   'action.connect': '连接',
   'action.reconnect': '重新连接',
-  'action.rescan': '重新扫描',
   'action.openFile': '打开文件...',
   'action.detect': '检测',
   'action.search': '查找',
@@ -55,10 +54,8 @@ const zh: MessageRecord = {
 
   // Sections
   'section.programmer': '编程器',
-  'section.file': '文件',
   'section.chip': '芯片',
   'section.chipInfo': '芯片信息',
-  'section.operations': '操作',
 
   // Field labels
   'label.type': '类型',
@@ -181,7 +178,6 @@ const zh: MessageRecord = {
   'nand.readBbmLut': '读取坏块映射表',
   'nand.eccEnable': '开启硬件 ECC',
   'nand.eccDisable': '关闭硬件 ECC',
-  'nand.experimental': '（实验性）',
   'nand.batchBurn': '连续烧录功能',
   'nand.saveVoltage': '保存设置电压',
   'nand.powerAutoDetect': '上电自动检测',
@@ -213,7 +209,6 @@ const zh: MessageRecord = {
     '开启后下次启动显示控制台窗口，输出后端识别芯片、读/写/擦除等详细日志',
   'settings.showSidecarPanel': '显示 Sidecar 插件面板（实验性）',
   'settings.showSidecarPanelHint': '在插件管理器中显示 Sidecar 调试/验证面板；普通使用无需开启',
-  'about.placeholder': '关于内容待定',
   'about.subtitle': 'UniProgrammer',
   'about.betaNotice': '本项目处于测试状态，请谨慎使用',
   'about.author': '作者',
@@ -315,7 +310,6 @@ const en: MessageRecord = {
   'action.clearLog': 'Clear log',
   'action.connect': 'Connect',
   'action.reconnect': 'Reconnect',
-  'action.rescan': 'Rescan',
   'action.openFile': 'Open File...',
   'action.detect': 'Detect',
   'action.search': 'Search',
@@ -339,10 +333,8 @@ const en: MessageRecord = {
 
   // Sections
   'section.programmer': 'Programmer',
-  'section.file': 'File',
   'section.chip': 'Chip',
   'section.chipInfo': 'Chip Information',
-  'section.operations': 'Operations',
 
   // SPI NOR write protection
   'nor.wpCheck': 'Check Write Protect',
@@ -468,7 +460,6 @@ const en: MessageRecord = {
   'nand.readBbmLut': 'Read BBM LUT',
   'nand.eccEnable': 'Enable On-Die ECC',
   'nand.eccDisable': 'Disable On-Die ECC',
-  'nand.experimental': '(experimental)',
   'nand.batchBurn': 'Continuous Programming',
   'nand.saveVoltage': 'Save Voltage Setting',
   'nand.powerAutoDetect': 'Auto Detect on Power-up',
@@ -501,7 +492,6 @@ const en: MessageRecord = {
   'settings.showSidecarPanel': 'Show Sidecar Plugins Panel (experimental)',
   'settings.showSidecarPanelHint':
     'Shows the sidecar debug/verification panel in the plugin manager; not needed for normal use',
-  'about.placeholder': 'About content to be determined',
   'about.subtitle': 'UniProgrammer',
   'about.betaNotice': 'This project is in testing status, use with caution',
   'about.author': 'Author',

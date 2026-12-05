@@ -88,7 +88,6 @@ export function useSpiNor() {
         info: DetectedChipInfo | null
       }
       store.detectStatus = 'success'
-      store.chipInfo = result.text.split('\n')
       store.addLog(result.text, 'success')
       // A part reached over its debug port needs the shape identification
       // settled on for every later read or write, so it is kept rather than
@@ -143,7 +142,6 @@ export function useSpiNor() {
       }
     } catch (e: unknown) {
       store.detectStatus = 'chip_rule_fail'
-      store.chipInfo = []
       store.addLog(`检测失败: ${String(e)}`, 'error')
       store.chipDetected = false
       store.detectedChipSize = 0

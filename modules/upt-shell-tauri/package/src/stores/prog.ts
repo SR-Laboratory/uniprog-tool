@@ -144,7 +144,6 @@ export const useProgStore = defineStore('prog', () => {
 
   // 芯片检测状态
   const detectStatus = ref<DetectStatus>('idle')
-  const chipInfo = ref<string[]>([])
 
   // 当前操作状态（进度等）
   const isRunning = ref(false)
@@ -167,13 +166,6 @@ export const useProgStore = defineStore('prog', () => {
   // 文件信息
   const filePath = ref('')
   const fileSize = ref(0)
-
-  // 地址范围（预留）
-  const startAddr = ref('0x00000000')
-  const lengthVal = ref('')
-
-  // 校验
-  const verifyAfterWrite = ref(false)
 
   // SPI NAND 设置（来自 Setting.set，settings store 为唯一持久化来源）
   const nandReadBadBlockFirst = ref(settings.nandReadBadBlockFirst)
@@ -306,9 +298,6 @@ export const useProgStore = defineStore('prog', () => {
   )
   const canSearch = computed(() => !!selectedModel.value)
   const canOperate = computed(() => isConnected.value && chipDetected.value)
-  // SPI NOR 专属操作标记（保留给后续 UI 使用）
-  const isSpiNor = computed(() => selectedType.value === 'SPI_NOR')
-
   // 日志操作
   function addLog(message: string, level: LogEntry['level'] = 'info') {
     const d = new Date()
@@ -666,17 +655,6 @@ export const useProgStore = defineStore('prog', () => {
     }
   }
 
-  // 转换芯片库
-  async function convertLib() {
-    addLog('正在转换芯片库...')
-    try {
-      const msg = (await call('convert_chip_lib')) as string
-      addLog(msg, 'success')
-    } catch (e: unknown) {
-      addLog(`转换失败: ${String(e)}`, 'error')
-    }
-  }
-
   return {
     status,
     connectedDevice,
@@ -690,7 +668,6 @@ export const useProgStore = defineStore('prog', () => {
     vccFollowChip,
     vccChipMv,
     detectStatus,
-    chipInfo,
     chipDetails,
     swdTarget,
     swdModelPrompt,
@@ -705,9 +682,6 @@ export const useProgStore = defineStore('prog', () => {
     hexData,
     filePath,
     fileSize,
-    startAddr,
-    lengthVal,
-    verifyAfterWrite,
     nandReadBadBlockFirst,
     nandBadBlockMode,
     nandProgramMode,
@@ -730,7 +704,6 @@ export const useProgStore = defineStore('prog', () => {
     canDetect,
     canSearch,
     canOperate,
-    isSpiNor,
     addLog,
     clearLogs,
     loadLibAndTypes,
@@ -747,6 +720,5 @@ export const useProgStore = defineStore('prog', () => {
     stopProgrammerPolling,
     setupProgrammerDetection,
     openFileViaDialog,
-    convertLib,
   }
 })

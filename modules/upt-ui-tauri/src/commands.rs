@@ -667,17 +667,6 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn convert_chip_lib(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let _s = state.lock().map_err(|e| e.to_string())?;
-    let base = exe_dir();
-    let xml_path = base.join("chiplib.xml");
-    let bin_path = base.join("chiplib.bin");
-
-    chiplib::Chiplib::convert_xml_to_bin(path_str(&xml_path)?, path_str(&bin_path)?)?;
-    Ok(format!("芯片库已成功转换为 {}", bin_path.display()))
-}
-
-#[tauri::command]
 fn open_file_dialog() -> Result<Option<String>, String> {
     dialogs::open_file()
 }
@@ -2404,7 +2393,6 @@ pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         get_chip_info,
         get_chip_lib_stats,
         open_external_url,
-        convert_chip_lib,
         open_file_dialog,
         save_file_dialog,
         load_firmware_file,

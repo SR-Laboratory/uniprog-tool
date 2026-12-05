@@ -399,15 +399,6 @@ onMounted(async () => {
         {{ store.status === 'success' ? t('action.reconnect') : t('action.connect') }}
       </button>
 
-      <!-- 设备名称已移至状态栏，此处移除 -->
-      <!-- 转换芯片库按钮隐藏但保留代码 -->
-      <button
-        class="btn btn-ghost btn-sm"
-        style="margin-top: 4px; display: none"
-        @click="store.convertLib()"
-      >
-        转换芯片库 (XML→BIN)
-      </button>
     </section>
 
     <div class="divider" />
