@@ -246,8 +246,10 @@ function writeStoreZip(outputFile, files) {
 
 function frame(payload) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8')
-  const header = Buffer.alloc(4)
+  // Two lengths: the JSON, then the data segment. A handshake carries none.
+  const header = Buffer.alloc(8)
   header.writeUInt32LE(body.length, 0)
+  header.writeUInt32LE(0, 4)
   return Buffer.concat([header, body])
 }
 
@@ -290,11 +292,13 @@ function sidecarHandshake(binary) {
 
     child.stdout.on('data', (chunk) => {
       received = Buffer.concat([received, chunk])
-      while (!settled && received.length >= 4) {
-        const length = received.readUInt32LE(0)
-        if (received.length < 4 + length) return
-        const payload = received.subarray(4, 4 + length)
-        received = received.subarray(4 + length)
+      while (!settled && received.length >= 8) {
+        const jsonLength = received.readUInt32LE(0)
+        const dataLength = received.readUInt32LE(4)
+        const total = 8 + jsonLength + dataLength
+        if (received.length < total) return
+        const payload = received.subarray(8, 8 + jsonLength)
+        received = received.subarray(total)
         let response
         try {
           response = JSON.parse(payload.toString('utf8'))
