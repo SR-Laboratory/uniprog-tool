@@ -61,6 +61,10 @@ pub trait SidecarTransport: Send {
     ) -> Result<(Vec<u8>, Vec<u8>), String> {
         self.recv_with_data()
     }
+    /// The child's input, when this transport owns one, for a cancel to use.
+    fn stdin_handle(&self) -> Option<std::sync::Arc<std::sync::Mutex<Option<ChildStdin>>>> {
+        None
+    }
 }
 
 /// How a part's debug port has to be addressed.
@@ -292,10 +296,49 @@ impl SidecarDevice {
     }
 }
 
+/// A handle that can stop the request a client is waiting on.
+pub struct CancelHandle {
+    stdin: std::sync::Arc<std::sync::Mutex<Option<ChildStdin>>>,
+    ids: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    task: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl CancelHandle {
+    /// Ask the sidecar to stop the request in flight.
+    ///
+    /// The sidecar does not answer this request: the reply the caller waits for
+    /// is the one the operation sends when it stops.
+    pub fn cancel(&self) -> Result<(), String> {
+        let task = self.task.load(std::sync::atomic::Ordering::Relaxed);
+        if task == 0 {
+            return Ok(());
+        }
+        let id = self.ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let request = json!({ "id": id, "method": "cancel", "params": { "task": task } });
+        let bytes = serde_json::to_vec(&request)
+            .map_err(|e| format!("failed to encode the cancel request: {e}"))?;
+        let mut guard = self
+            .stdin
+            .lock()
+            .map_err(|_| "sidecar stdin lock poisoned".to_string())?;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| "sidecar stdin is not connected".to_string())?;
+        frame::write_frame(stdin, &bytes)?;
+        std::io::Write::flush(stdin).map_err(|e| format!("failed to flush the cancel: {e}"))
+    }
+}
+
 /// Transport-agnostic JSON-RPC 2.0 style client for one sidecar adapter.
 pub struct SidecarClient {
     transport: Box<dyn SidecarTransport>,
-    next_id: u64,
+    /// The id the next request takes.
+    ///
+    /// Shared with every cancel handle, so a cancel is a request of its own and
+    /// cannot reuse the id of the call it is stopping.
+    ids: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The request this client is waiting on, zero when it is not waiting.
+    task: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The device each open session belongs to.
     ///
     /// The sidecar owns the session table; this client only holds a handle. The
@@ -314,7 +357,8 @@ impl SidecarClient {
     pub fn new(transport: Box<dyn SidecarTransport>) -> Self {
         Self {
             transport,
-            next_id: 1,
+            ids: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            task: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             sessions: std::collections::HashMap::new(),
             pending_data: Vec::new(),
             request_timeout: None,
@@ -325,6 +369,19 @@ impl SidecarClient {
     /// Bound how long one request may wait for its answer.
     pub fn set_request_timeout(&mut self, timeout: std::time::Duration) {
         self.request_timeout = Some(timeout);
+    }
+
+    /// A handle that can stop the request this client is waiting on.
+    ///
+    /// It writes on the sidecar's own input, which is why it works while this
+    /// client is blocked: the handle does not borrow anything of the client's.
+    pub fn cancel_handle(&self) -> Option<CancelHandle> {
+        let stdin = self.transport.stdin_handle()?;
+        Some(CancelHandle {
+            stdin,
+            ids: std::sync::Arc::clone(&self.ids),
+            task: std::sync::Arc::clone(&self.task),
+        })
     }
 
     /// The method name an operation travels under, given the sidecar's shape.
@@ -840,8 +897,7 @@ impl SidecarClient {
         data: &[u8],
         events: &mut dyn FnMut(&Value),
     ) -> Result<Value, String> {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         let request = json!({ "id": id, "method": method, "params": params });
         let payload = serde_json::to_vec(&request)
@@ -857,6 +913,7 @@ impl SidecarClient {
         }
 
         let mut skipped = 0usize;
+        self.task.store(id, std::sync::atomic::Ordering::Relaxed);
         loop {
             let received = match self.request_timeout {
                 Some(timeout) => self.transport.recv_with_data_timeout(timeout),
@@ -871,6 +928,7 @@ impl SidecarClient {
                 events(&response);
                 continue;
             }
+            self.task.store(0, std::sync::atomic::Ordering::Relaxed);
             // The answer's own bytes, when it carried any.
             self.pending_data = response_data;
 
@@ -910,7 +968,8 @@ type FrameQueue = std::sync::mpsc::Receiver<Result<(Vec<u8>, Vec<u8>), String>>;
 
 pub struct ChildTransport {
     child: Child,
-    stdin: Option<ChildStdin>,
+    /// Shared so a cancel can be written while a request waits for its answer.
+    stdin: std::sync::Arc<std::sync::Mutex<Option<ChildStdin>>>,
     /// Frames read by the thread that owns the child's output.
     ///
     /// Reading on this side of a channel is what lets a caller stop waiting
@@ -950,7 +1009,7 @@ impl ChildTransport {
         let mut child = command
             .spawn()
             .map_err(|e| format!("failed to spawn sidecar process '{program}': {e}"))?;
-        let stdin = child.stdin.take();
+        let stdin = std::sync::Arc::new(std::sync::Mutex::new(child.stdin.take()));
         let stdout = child.stdout.take().ok_or_else(|| {
             let _ = child.kill();
             let _ = child.wait();
@@ -1009,19 +1068,29 @@ impl ChildTransport {
 
 impl SidecarTransport for ChildTransport {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let stdin = self
+        let mut guard = self
             .stdin
+            .lock()
+            .map_err(|_| "sidecar stdin lock poisoned".to_string())?;
+        let stdin = guard
             .as_mut()
             .ok_or_else(|| "sidecar stdin is not connected".to_string())?;
         frame::write_frame(stdin, bytes)
     }
 
     fn send_with_data(&mut self, json: &[u8], data: &[u8]) -> Result<(), String> {
-        let stdin = self
+        let mut guard = self
             .stdin
+            .lock()
+            .map_err(|_| "sidecar stdin lock poisoned".to_string())?;
+        let stdin = guard
             .as_mut()
             .ok_or_else(|| "sidecar stdin is not connected".to_string())?;
         frame::write_frame_with_data(stdin, json, data)
+    }
+
+    fn stdin_handle(&self) -> Option<std::sync::Arc<std::sync::Mutex<Option<ChildStdin>>>> {
+        Some(std::sync::Arc::clone(&self.stdin))
     }
 
     fn recv_with_data(&mut self) -> Result<(Vec<u8>, Vec<u8>), String> {
@@ -1855,5 +1924,12 @@ mod tests {
             request["params"].get("op").is_none(),
             "nothing is nested when the name is flat"
         );
+    }
+
+    #[test]
+    fn a_transport_without_an_input_pipe_offers_no_cancel_handle() {
+        let transport = ScriptedTransport { frames: Vec::new() };
+        let client = SidecarClient::new(Box::new(transport));
+        assert!(client.cancel_handle().is_none());
     }
 }
