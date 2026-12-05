@@ -53,7 +53,7 @@ fn sidecar_process_spi_roundtrip() {
             &json!({ "op": "gpio_set", "pin": "IO0", "level": true }),
         )
         .expect_err("gpio_set must be rejected because the mock only declares SPI");
-    assert!(err.contains("CAPABILITY_NOT_EXPOSED"), "{err}");
+    assert!(err.contains("capability_not_exposed"), "{err}");
 
     client.close(&session).expect("close should succeed");
 

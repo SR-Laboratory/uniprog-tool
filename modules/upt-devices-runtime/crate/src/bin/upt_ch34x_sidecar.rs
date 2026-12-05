@@ -151,7 +151,53 @@ fn success_response(id: u64, result: Value) -> Value {
 }
 
 fn error_response(id: u64, code: i32, message: impl Into<String>) -> Value {
-    json!({ "id": id, "error": { "code": code, "message": message.into() } })
+    let (kind, retryable) = error_kind(code);
+    error_body(id, kind, retryable, message, Value::Null)
+}
+
+/// The stable name a numeric code travels under, and whether the same request
+/// may be retried unchanged.
+fn error_kind(code: i32) -> (&'static str, bool) {
+    if code == INVALID_PARAMS {
+        ("invalid_params", false)
+    } else if code == METHOD_NOT_FOUND {
+        ("method_not_found", false)
+    } else if code == CAPABILITY_NOT_EXPOSED {
+        ("capability_not_exposed", false)
+    } else if code == BUSY {
+        ("busy", true)
+    } else {
+        ("internal", false)
+    }
+}
+
+fn error_body(
+    id: u64,
+    kind: &str,
+    retryable: bool,
+    detail: impl Into<String>,
+    context: Value,
+) -> Value {
+    json!({ "id": id, "error": {
+        "code": kind,
+        "retryable": retryable,
+        "detail": detail.into(),
+        "context": context,
+    } })
+}
+
+/// The session a method needs was never opened, or its id names nothing.
+///
+/// This is not a `busy`: the caller's recovery is to open a session, and the
+/// same request fails the same way until it does.
+fn not_open(id: u64, method: &str) -> Value {
+    error_body(
+        id,
+        "not_open",
+        true,
+        format!("{method} before open or unknown session"),
+        json!({ "method": method }),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -512,7 +558,20 @@ fn shape_or_error(shape: &Option<PortShape>) -> Result<PortShape, (i32, String)>
 }
 
 fn swd_error(id: u64, what: &str, error: swd::SwdError) -> Value {
-    error_response(id, SERVER_ERROR, format!("{what} failed: {error}"))
+    let kind = match what {
+        "halt" => "halt_failed",
+        "program" => "program_failed",
+        "erase" => "erase_failed",
+        "identify" => "identify_failed",
+        _ => "internal",
+    };
+    error_body(
+        id,
+        kind,
+        false,
+        format!("{what} failed: {error}"),
+        json!({ "stage": what }),
+    )
 }
 
 fn handle_swd_enter(id: u64, op: &Value, adapter: &Ch347Swd) -> Value {
@@ -1377,7 +1436,7 @@ fn main() {
                         session = None;
                         success_response(id, json!({}))
                     }
-                    _ => error_response(id, BUSY, "close before open or unknown session_id"),
+                    _ => not_open(id, "close"),
                 }
             }
             "execute" => {
@@ -1434,7 +1493,7 @@ fn main() {
                             },
                         }
                     }
-                    _ => error_response(id, BUSY, "execute before open or unknown session_id"),
+                    _ => not_open(id, "execute"),
                 }
             }
             _ => error_response(id, METHOD_NOT_FOUND, format!("method not found: {method}")),

@@ -570,12 +570,7 @@ impl SidecarClient {
         }
 
         if let Some(error) = response.get("error") {
-            let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
-            let message = error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error");
-            return Err(describe_rpc_error(code, message));
+            return Err(parse_sidecar_error(error).to_string());
         }
 
         response
@@ -683,13 +678,74 @@ pub fn spawn_sidecar(
     Ok(client)
 }
 
-fn describe_rpc_error(code: i64, message: &str) -> String {
+/// One error as the sidecar reported it.
+///
+/// The code is the stable part: a caller branches on it instead of reading the
+/// sentence beside it, and the sentence may change without that being a
+/// compatibility event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SidecarError {
+    pub code: String,
+    pub retryable: bool,
+    pub detail: String,
+    pub context: Value,
+}
+
+impl std::fmt::Display for SidecarError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.detail)
+    }
+}
+
+/// The token a numeric code printed before codes became strings.
+fn legacy_code_token(code: i64) -> &'static str {
     if code == i64::from(ERR_CAPABILITY_NOT_EXPOSED) {
-        format!("CAPABILITY_NOT_EXPOSED: {message}")
+        "CAPABILITY_NOT_EXPOSED"
     } else if code == i64::from(ERR_BUSY) {
-        format!("BUSY: {message}")
+        "BUSY"
     } else {
-        format!("sidecar error {code}: {message}")
+        "SERVER_ERROR"
+    }
+}
+
+/// Read one error object, in either shape a sidecar speaks.
+///
+/// A string `code` is the current form and carries its own retryability and
+/// context. A numeric one is the older form, kept readable while the sidecars
+/// that still send it are converted; it maps to the token it used to print, so
+/// a caller sees no change in the text.
+fn parse_sidecar_error(error: &Value) -> SidecarError {
+    let detail = error
+        .get("detail")
+        .and_then(Value::as_str)
+        .or_else(|| error.get("message").and_then(Value::as_str))
+        .unwrap_or("unknown error")
+        .to_string();
+    match error.get("code") {
+        Some(Value::String(code)) => SidecarError {
+            code: code.clone(),
+            retryable: error
+                .get("retryable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            detail,
+            context: error.get("context").cloned().unwrap_or(Value::Null),
+        },
+        Some(Value::Number(code)) => {
+            let code = code.as_i64().unwrap_or(0);
+            SidecarError {
+                code: legacy_code_token(code).to_string(),
+                retryable: code == i64::from(ERR_BUSY),
+                detail,
+                context: Value::Null,
+            }
+        }
+        _ => SidecarError {
+            code: "SERVER_ERROR".to_string(),
+            retryable: false,
+            detail,
+            context: Value::Null,
+        },
     }
 }
 
@@ -1126,5 +1182,30 @@ mod tests {
         let mut truncated_payload: &[u8] = &[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
         let err = frame::read_frame(&mut truncated_payload).expect_err("truncated payload");
         assert!(err.contains("json payload"), "{err}");
+    }
+
+    #[test]
+    fn a_structured_error_keeps_its_code_and_retryability() {
+        let error = json!({
+            "code": "halt_failed",
+            "retryable": false,
+            "detail": "the core did not stop",
+            "context": { "dhcsr": 16842753 }
+        });
+        let parsed = parse_sidecar_error(&error);
+        assert_eq!(parsed.code, "halt_failed");
+        assert!(!parsed.retryable);
+        assert_eq!(parsed.detail, "the core did not stop");
+        assert_eq!(parsed.context["dhcsr"], 16842753);
+        assert_eq!(parsed.to_string(), "halt_failed: the core did not stop");
+    }
+
+    #[test]
+    fn a_numeric_error_still_reads_as_the_token_it_printed() {
+        let error = json!({ "code": -32002, "message": "execute before open" });
+        let parsed = parse_sidecar_error(&error);
+        assert_eq!(parsed.code, "BUSY");
+        assert!(parsed.retryable);
+        assert_eq!(parsed.to_string(), "BUSY: execute before open");
     }
 }

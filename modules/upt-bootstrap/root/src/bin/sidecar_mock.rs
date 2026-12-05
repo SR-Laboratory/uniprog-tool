@@ -100,7 +100,28 @@ fn success_response(id: u64, result: Value) -> Value {
 }
 
 fn error_response(id: u64, code: i32, message: impl Into<String>) -> Value {
-    json!({ "id": id, "error": { "code": code, "message": message.into() } })
+    let (kind, retryable) = error_kind(code);
+    json!({ "id": id, "error": {
+        "code": kind,
+        "retryable": retryable,
+        "detail": message.into(),
+    } })
+}
+
+/// The stable name a numeric code travels under, and whether the same request
+/// may be retried unchanged.
+fn error_kind(code: i32) -> (&'static str, bool) {
+    if code == INVALID_PARAMS {
+        ("invalid_params", false)
+    } else if code == METHOD_NOT_FOUND {
+        ("method_not_found", false)
+    } else if code == CAPABILITY_NOT_EXPOSED {
+        ("capability_not_exposed", false)
+    } else if code == BUSY {
+        ("busy", true)
+    } else {
+        ("internal", false)
+    }
 }
 
 fn require_wel(wel: bool, command: &str) -> Result<(), (i32, String)> {
