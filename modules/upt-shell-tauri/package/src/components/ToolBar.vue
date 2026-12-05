@@ -13,6 +13,8 @@ import SettingsDialog from '@/components/SettingsDialog.vue'
 
 import AboutDialog from '@/components/AboutDialog.vue'
 
+import { swdFlashCancel } from '@/services/swd'
+
 const store = useProgStore()
 
 const settings = useSettingsStore()
@@ -28,6 +30,14 @@ const showEraseConfirm = ref(false)
 const showWriteConfirm = ref(false)
 
 const showAutoConfirm = ref(false)
+
+async function stopOperation() {
+  try {
+    await swdFlashCancel()
+  } catch {
+    // The running command reports how it ended; this only asks it to stop.
+  }
+}
 
 const showAutoConfig = ref(false)
 
@@ -453,6 +463,15 @@ async function confirmErase() {
         </span>
 
         <span class="tool-label">{{ t('action.auto') }}</span>
+      </button>
+
+      <button
+        class="tool-btn"
+        :title="t('action.stop')"
+        :disabled="!store.isRunning"
+        @click="stopOperation"
+      >
+        <span class="tool-label">{{ t('action.stop') }}</span>
       </button>
 
       <button

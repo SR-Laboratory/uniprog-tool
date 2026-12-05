@@ -290,6 +290,19 @@ impl HalRouter {
         Ok((&mut adapter.client, session_id))
     }
 
+    /// A handle that can stop the operation this session is running.
+    ///
+    /// It does not borrow the client, so a caller can keep it across a long
+    /// operation and use it from another task.
+    pub fn cancel_handle(
+        &mut self,
+        adapter_name: &str,
+        device_id: &str,
+    ) -> Option<crate::upt_hal::CancelHandle> {
+        let (client, _session) = self.swd_client(adapter_name, device_id).ok()?;
+        client.cancel_handle()
+    }
+
     /// Put a debug-capable adapter into debug mode at the given clock divider.
     pub fn swd_enter(
         &mut self,

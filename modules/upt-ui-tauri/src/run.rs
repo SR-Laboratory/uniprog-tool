@@ -30,6 +30,7 @@ pub fn run(runtime: AppRuntime, ui_host: Arc<TauriUiHost>) {
         .manage(plugin_manager)
         .manage(hal_router)
         .manage(managed_ui)
+        .manage(commands::CancelSlot::default())
         .setup(move |app| {
             ui_host.attach(app.handle().clone());
             Ok(())

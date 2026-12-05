@@ -2088,6 +2088,60 @@ mod flash_report_tests {
     }
 }
 
+/// The cancel handle of the debug operation currently running, if one is.
+pub type CancelSlot = Mutex<Option<upt_hal::CancelHandle>>;
+
+/// Clears the cancel slot when the operation ends, however it ends.
+struct CancelGuard<'a>(&'a CancelSlot);
+
+impl Drop for CancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = None;
+        }
+    }
+}
+
+/// A sidecar error code, when the message starts with one.
+fn sidecar_code(message: &str) -> Option<&str> {
+    let (code, _) = message.split_once(':')?;
+    if code.is_empty() || code.contains(' ') || code.len() > 32 {
+        return None;
+    }
+    Some(code)
+}
+
+/// The sentence a flash operation's failure is shown as.
+///
+/// A code the sidecar reports is branched on; anything else keeps the whole
+/// message, which is what a transport or file error looks like.
+fn flash_failure(action: &str, error: String) -> String {
+    match sidecar_code(&error) {
+        Some("cancelled") => format!("{action}已停止"),
+        Some("timeout") => format!("{action}超时：侧车没有在时限内完成"),
+        Some("not_open") => format!("{action}失败：会话已丢失，请重新连接"),
+        Some("halt_failed") => format!("{action}失败：无法暂停芯片内核"),
+        Some("program_failed") => format!("{action}失败：芯片拒绝写入这一段"),
+        _ => format!("{action}失败: {error}"),
+    }
+}
+
+/// Stop the debug operation that is running, if one is.
+///
+/// Returns whether an operation was asked to stop; that operation's own command
+/// reports how it ended, with `cancelled` when this is what stopped it.
+#[tauri::command]
+pub fn swd_flash_cancel(cancel: State<'_, CancelSlot>) -> Result<bool, String> {
+    let slot = cancel.lock().map_err(|e| e.to_string())?;
+    match slot.as_ref() {
+        Some(handle) => {
+            handle.cancel()?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 /// Erase the sectors covering a run of flash.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -2095,6 +2149,7 @@ async fn swd_flash_erase(
     state: State<'_, Mutex<AppState>>,
     router_state: State<'_, Mutex<HalRouter>>,
     ui: State<'_, Arc<dyn UiHost>>,
+    cancel: State<'_, CancelSlot>,
     address: u32,
     length: usize,
     family: String,
@@ -2108,6 +2163,9 @@ async fn swd_flash_erase(
     let mut router = router_state.lock().map_err(|e| e.to_string())?;
     let selection = ensure_debug_selection(&state, &mut router)?;
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
+    *cancel.lock().map_err(|e| e.to_string())? =
+        router.cancel_handle(&selection.adapter, &selection.device_id);
+    let _cancel_guard = CancelGuard(&cancel);
 
     // Decided once, here: the erase branch for the serial transport hands
     // `router` to a closure that holds it mutably until that branch ends, so a
@@ -2143,7 +2201,7 @@ async fn swd_flash_erase(
                     ui.emit(UiEvent::progress("erase", done as u64, total as u64));
                 },
             )
-            .map_err(|error| format!("擦除失败: {error}"))?;
+            .map_err(|error| flash_failure("擦除", error))?;
         return Ok(SwdFlashReport::new(
             format!("已擦除 {length} 字节，从 0x{address:08X} 起"),
             plan.family.as_ref(),
@@ -2183,6 +2241,7 @@ async fn swd_flash_write(
     state: State<'_, Mutex<AppState>>,
     router_state: State<'_, Mutex<HalRouter>>,
     ui: State<'_, Arc<dyn UiHost>>,
+    cancel: State<'_, CancelSlot>,
     address: u32,
     path: String,
     family: String,
@@ -2201,6 +2260,9 @@ async fn swd_flash_write(
     let mut router = router_state.lock().map_err(|e| e.to_string())?;
     let selection = ensure_debug_selection(&state, &mut router)?;
     router.swd_identify(&selection.adapter, &selection.device_id, &shape)?;
+    *cancel.lock().map_err(|e| e.to_string())? =
+        router.cancel_handle(&selection.adapter, &selection.device_id);
+    let _cancel_guard = CancelGuard(&cancel);
 
     // Decided once, before the branch below reads `router`: the serial branch
     // takes `router` into a closure for the rest of its scope, so the
@@ -2244,7 +2306,7 @@ async fn swd_flash_write(
                     ui.emit(UiEvent::progress("erase", done as u64, total as u64));
                 },
             )
-            .map_err(|error| format!("写入前擦除失败: {error}"))?;
+            .map_err(|error| flash_failure("写入前擦除", error))?;
         let total = bytes.len();
         router
             .swd_program_internal_with_progress(
@@ -2258,7 +2320,7 @@ async fn swd_flash_write(
                     ui.emit(UiEvent::progress("write", done as u64, total as u64));
                 },
             )
-            .map_err(|error| format!("写入失败: {error}"))?;
+            .map_err(|error| flash_failure("写入", error))?;
         return Ok(SwdFlashReport::new(
             format!("已写入 {total} 字节到 0x{address:08X}"),
             plan.family.as_ref(),
@@ -2285,7 +2347,7 @@ async fn swd_flash_write(
             .program(internal, &bytes, &mut |done, total| {
                 ui.emit(UiEvent::progress("write", done as u64, total as u64));
             })
-            .map_err(|error| format!("写入失败: {error}"))?;
+            .map_err(|error| flash_failure("写入", error.to_string()))?;
     }
     Ok(SwdFlashReport::new(
         format!("已写入 {} 字节到 0x{address:08X}", bytes.len()),
@@ -2431,6 +2493,7 @@ pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         swd_read_memory,
         swd_flash_erase,
         swd_flash_write,
+        swd_flash_cancel,
         swd_flash_verify,
     ])
 }

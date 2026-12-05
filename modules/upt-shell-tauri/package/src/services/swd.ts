@@ -109,6 +109,14 @@ export async function swdFlashErase(
   })
 }
 
+/// Ask the flash operation that is running to stop.
+///
+/// The command that is running reports how it ended; this only asks, and says
+/// whether there was anything to ask.
+export async function swdFlashCancel(): Promise<boolean> {
+  return call<boolean>('swd_flash_cancel')
+}
+
 /// Program a firmware image into flash.
 ///
 /// The file is read in the backend rather than passed through the call: an
