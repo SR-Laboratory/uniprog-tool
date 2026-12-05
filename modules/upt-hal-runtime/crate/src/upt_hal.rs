@@ -43,6 +43,13 @@ pub trait SidecarTransport: Send {
         Err("this transport cannot carry a data segment".to_string())
     }
     fn recv(&mut self) -> Result<Vec<u8>, String>;
+    /// Receive one frame together with the data segment beside its JSON.
+    ///
+    /// A transport that carries only one section returns the JSON and no data,
+    /// which is what a reply that has none looks like.
+    fn recv_with_data(&mut self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        Ok((self.recv()?, Vec::new()))
+    }
 }
 
 /// How a part's debug port has to be addressed.
@@ -284,6 +291,8 @@ pub struct SidecarClient {
     /// mapping is what lets a handle that the sidecar no longer knows be opened
     /// again without asking the caller to track device ids as well.
     sessions: std::collections::HashMap<String, String>,
+    /// The data segment of the last received frame, when it carried one.
+    pending_data: Vec<u8>,
 }
 
 impl SidecarClient {
@@ -292,6 +301,7 @@ impl SidecarClient {
             transport,
             next_id: 1,
             sessions: std::collections::HashMap::new(),
+            pending_data: Vec::new(),
         }
     }
 
@@ -410,6 +420,16 @@ impl SidecarClient {
         self.request("execute", json!({ "session_id": session_id, "op": op }))
     }
 
+    /// `execute`, returning the data segment of its answer when it carried one.
+    pub fn execute_with_data(
+        &mut self,
+        session_id: &str,
+        op: &Value,
+    ) -> Result<(Value, Vec<u8>), String> {
+        let value = self.execute(session_id, op)?;
+        Ok((value, std::mem::take(&mut self.pending_data)))
+    }
+
     /// Generic `execute` that also receives the operation's progress events.
     pub fn execute_with_events(
         &mut self,
@@ -491,8 +511,22 @@ impl SidecarClient {
         address: u32,
         length: usize,
     ) -> Result<Vec<u8>, String> {
-        let op = json!({ "op": "swd_read_memory", "address": address, "length": length });
-        let result = self.execute(session_id, &op)?;
+        let op = json!({
+            "op": "swd_read_memory",
+            "address": address,
+            "length": length,
+            "data": { "inline": true },
+        });
+        let (result, data) = self.execute_with_data(session_id, &op)?;
+        if let Some(declared) = result.pointer("/data/inline").and_then(Value::as_u64) {
+            if declared as usize == data.len() {
+                return Ok(data);
+            }
+            return Err(format!(
+                "swd_read_memory answered {declared} inline bytes but sent {}",
+                data.len()
+            ));
+        }
         let data_b64 = result
             .get("data_b64")
             .and_then(Value::as_str)
@@ -513,8 +547,22 @@ impl SidecarClient {
         address: u32,
         count: usize,
     ) -> Result<Vec<u8>, String> {
-        let op = json!({ "op": "swd_read_words", "address": address, "count": count });
-        let result = self.execute(session_id, &op)?;
+        let op = json!({
+            "op": "swd_read_words",
+            "address": address,
+            "count": count,
+            "data": { "inline": true },
+        });
+        let (result, data) = self.execute_with_data(session_id, &op)?;
+        if let Some(declared) = result.pointer("/data/inline").and_then(Value::as_u64) {
+            if declared as usize == data.len() {
+                return Ok(data);
+            }
+            return Err(format!(
+                "swd_read_words answered {declared} inline bytes but sent {}",
+                data.len()
+            ));
+        }
         let data_b64 = result
             .get("data_b64")
             .and_then(Value::as_str)
@@ -763,9 +811,9 @@ impl SidecarClient {
         }
 
         loop {
-            let response_payload = self
+            let (response_payload, response_data) = self
                 .transport
-                .recv()
+                .recv_with_data()
                 .map_err(|e| format!("failed to receive '{method}' response: {e}"))?;
             let response: Value = serde_json::from_slice(&response_payload)
                 .map_err(|e| format!("invalid JSON in '{method}' response: {e}"))?;
@@ -774,6 +822,8 @@ impl SidecarClient {
                 events(&response);
                 continue;
             }
+            // The answer's own bytes, when it carried any.
+            self.pending_data = response_data;
 
             let response_id = response
                 .get("id")
@@ -865,6 +915,11 @@ impl SidecarTransport for ChildTransport {
             .as_mut()
             .ok_or_else(|| "sidecar stdin is not connected".to_string())?;
         frame::write_frame_with_data(stdin, json, data)
+    }
+
+    fn recv_with_data(&mut self) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let frame = frame::read_frame(&mut self.stdout)?;
+        Ok((frame.json, frame.data))
     }
 
     fn recv(&mut self) -> Result<Vec<u8>, String> {
@@ -1578,5 +1633,40 @@ mod tests {
         });
         let error = handshake_against(result).expect_err("spi is required");
         assert!(error.contains("capability_missing"), "{error}");
+    }
+
+    /// A transport that answers with frames written out in advance.
+    struct ScriptedTransport {
+        frames: Vec<(Vec<u8>, Vec<u8>)>,
+    }
+
+    impl SidecarTransport for ScriptedTransport {
+        fn send(&mut self, _bytes: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Vec<u8>, String> {
+            Err("the client is expected to read the data segment".to_string())
+        }
+
+        fn recv_with_data(&mut self) -> Result<(Vec<u8>, Vec<u8>), String> {
+            if self.frames.is_empty() {
+                return Err("no frame left".to_string());
+            }
+            Ok(self.frames.remove(0))
+        }
+    }
+
+    #[test]
+    fn a_read_answer_carries_its_bytes_beside_the_json() {
+        let json = br#"{"id":1,"result":{"data":{"inline":4}}}"#.to_vec();
+        let transport = ScriptedTransport {
+            frames: vec![(json, vec![0xDE, 0xAD, 0xBE, 0xEF])],
+        };
+        let mut client = SidecarClient::new(Box::new(transport));
+        let bytes = client
+            .swd_read_memory("sess-1", 0, 4)
+            .expect("the read answers");
+        assert_eq!(bytes, vec![0xDE, 0xAD, 0xBE, 0xEF]);
     }
 }

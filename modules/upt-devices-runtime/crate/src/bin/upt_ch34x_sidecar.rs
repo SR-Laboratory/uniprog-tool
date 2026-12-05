@@ -52,6 +52,13 @@ fn write_frame(writer: &mut dyn Write, json: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("failed to write frame: {e}"))
 }
 
+fn write_frame_with_data(writer: &mut dyn Write, json: &[u8], data: &[u8]) -> Result<(), String> {
+    let frame = encode_frame(json, data)?;
+    writer
+        .write_all(&frame)
+        .map_err(|e| format!("failed to write frame: {e}"))
+}
+
 fn read_frame<R: Read>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut header = [0u8; FRAME_HEADER_LEN];
     reader
@@ -989,6 +996,7 @@ fn handle_swd_read_words(
     op: &Value,
     adapter: &Ch347Swd,
     slot: &Option<PortShape>,
+    payload: &mut Option<Vec<u8>>,
 ) -> Value {
     let shape = match shape_or_error(slot) {
         Ok(shape) => shape,
@@ -1021,7 +1029,13 @@ fn handle_swd_read_words(
             for value in values {
                 data.extend_from_slice(&value.to_le_bytes());
             }
-            success_response(id, json!({ "data_b64": STANDARD.encode(&data) }))
+            if wants_inline(op) {
+                let length = data.len();
+                *payload = Some(data);
+                success_response(id, json!({ "data": { "inline": length } }))
+            } else {
+                success_response(id, json!({ "data_b64": STANDARD.encode(&data) }))
+            }
         }
         Err(error) => swd_error(id, "read words", error),
     }
@@ -1293,6 +1307,7 @@ fn handle_swd_read_memory(
     op: &Value,
     adapter: &Ch347Swd,
     slot: &Option<PortShape>,
+    payload: &mut Option<Vec<u8>>,
 ) -> Value {
     let shape = match shape_or_error(slot) {
         Ok(shape) => shape,
@@ -1333,7 +1348,13 @@ fn handle_swd_read_memory(
             Err(error) => return swd_error(id, "read memory", error),
         }
     }
-    success_response(id, json!({ "data_b64": STANDARD.encode(&data) }))
+    if wants_inline(op) {
+        let length = data.len();
+        *payload = Some(data);
+        success_response(id, json!({ "data": { "inline": length } }))
+    } else {
+        success_response(id, json!({ "data_b64": STANDARD.encode(&data) }))
+    }
 }
 
 fn handle_swd_spi_transfer(
@@ -1394,11 +1415,12 @@ fn dispatch_operation(
     sid: &str,
     backend: &mut SessionBackend,
     data: &[u8],
+    payload: &mut Option<Vec<u8>>,
     events: &mut dyn Write,
 ) -> Value {
     let op_name = op.get("op").and_then(Value::as_str).unwrap_or("");
     trace_request(op_name, op, sid);
-    match backend {
+    let response = match backend {
         SessionBackend::Programmer(device) => match op_name {
             "spi_transact" => handle_spi_transact(id, op, device),
             "gpio_set" => {
@@ -1421,8 +1443,8 @@ fn dispatch_operation(
             "swd_power_up" => handle_swd_power_up(id, adapter),
             "swd_read_word" => handle_swd_read_word(id, op, adapter, shape),
             "swd_write_word" => handle_swd_write_word(id, op, adapter, shape),
-            "swd_read_memory" => handle_swd_read_memory(id, op, adapter, shape),
-            "swd_read_words" => handle_swd_read_words(id, op, adapter, shape),
+            "swd_read_memory" => handle_swd_read_memory(id, op, adapter, shape, payload),
+            "swd_read_words" => handle_swd_read_words(id, op, adapter, shape, payload),
             "swd_program_internal" => {
                 handle_swd_program_internal(id, op, adapter, shape, data, events)
             }
@@ -1434,7 +1456,8 @@ fn dispatch_operation(
                 format!("capability not exposed: {other}"),
             ),
         },
-    }
+    };
+    response
 }
 
 fn main() {
@@ -1496,6 +1519,9 @@ fn main() {
         // would see stdout close with no explanation. Catching it here turns the
         // worst failure available — a silent dead connection — into an error the
         // caller can report.
+        // What a reply may carry beside its JSON: a read's bytes travel there
+        // instead of inside the JSON, and the closure below fills it in.
+        let mut answer_data: Option<Vec<u8>> = None;
         let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match method {
             "handshake" => {
                 eprintln!("[upt_ch34x_sidecar] handshake");
@@ -1550,7 +1576,15 @@ fn main() {
                 match session.as_mut() {
                     Some(current) if current.id == sid => {
                         let op = params.get("op").cloned().unwrap_or_else(|| json!({}));
-                        dispatch_operation(id, &op, sid, &mut current.backend, &data, &mut writer)
+                        dispatch_operation(
+                            id,
+                            &op,
+                            sid,
+                            &mut current.backend,
+                            &data,
+                            &mut answer_data,
+                            &mut writer,
+                        )
                     }
                     _ => not_open(id, "execute"),
                 }
@@ -1567,7 +1601,11 @@ fn main() {
             }
         };
 
-        if !reply(&mut writer, &response) {
+        let written = match answer_data {
+            Some(bytes) => reply_with_data(&mut writer, &response, &bytes),
+            None => reply(&mut writer, &response),
+        };
+        if !written {
             break;
         }
     }
@@ -1597,6 +1635,36 @@ fn reply(writer: &mut dyn Write, response: &Value) -> bool {
         return false;
     }
     true
+}
+
+/// Write one response frame whose JSON travels with a data segment.
+///
+/// The bytes are the operation's own payload — a run of memory that was read —
+/// and the JSON beside them declares how long it is.
+fn reply_with_data(writer: &mut dyn Write, response: &Value, data: &[u8]) -> bool {
+    let payload = match serde_json::to_vec(response) {
+        Ok(payload) => payload,
+        Err(error) => {
+            eprintln!("[upt_ch34x_sidecar] response encoding failed: {error}");
+            return false;
+        }
+    };
+    if let Err(error) = write_frame_with_data(writer, &payload, data) {
+        eprintln!("[upt_ch34x_sidecar] write error: {error}");
+        return false;
+    }
+    if let Err(error) = writer.flush() {
+        eprintln!("[upt_ch34x_sidecar] flush error: {error}");
+        return false;
+    }
+    true
+}
+
+/// Whether the caller asked for the bytes beside the JSON instead of inside it.
+fn wants_inline(op: &Value) -> bool {
+    op.pointer("/data/inline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Report one progress step of a long operation.
