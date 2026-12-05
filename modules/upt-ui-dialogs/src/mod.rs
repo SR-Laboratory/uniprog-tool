@@ -28,14 +28,12 @@ mod imp {
             if hr.is_ok() {
                 Ok(ComGuard(true))
             } else {
-                // Tauri's main thread usually initialises COM already; if the
-                // apartment is compatible we can continue without uninit.
-                if hr.0 == 0x8001_0106u32 as i32 {
-                    // RPC_E_CHANGED_MODE: a different apartment is active.
-                    Err(format!("COM 初始化失败: {:#010X}", hr.0 as u32))
-                } else {
-                    Err(format!("COM 初始化失败: {:#010X}", hr.0 as u32))
-                }
+                // Tauri's main thread may have initialised COM already. Any
+                // failure is reported, including RPC_E_CHANGED_MODE (a
+                // different apartment is active): this dialog cannot assume the
+                // host's apartment, and pretending it did would leave a guard
+                // that must not uninitialise.
+                Err(format!("COM 初始化失败: {:#010X}", hr.0 as u32))
             }
         }
     }

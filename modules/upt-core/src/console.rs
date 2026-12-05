@@ -6,24 +6,18 @@
 //! error output to it; sidecar child processes inherit the same console when
 //! `UNIPROG_DEBUG_CONSOLE=1` is set (see `upt-hal`).
 
-/// Allocate a console and redirect the standard output/error handles to it.
+/// Allocate a console for the process and set its output code page to UTF-8.
+///
+/// The standard handles already point at the console once it exists, so there
+/// is nothing to redirect.
 #[cfg(windows)]
 pub fn attach() {
-    use windows::Win32::System::Console::{
-        AllocConsole, GetStdHandle, SetConsoleOutputCP, SetStdHandle, STD_ERROR_HANDLE,
-        STD_OUTPUT_HANDLE,
-    };
+    use windows::Win32::System::Console::{AllocConsole, SetConsoleOutputCP};
 
     unsafe {
         if AllocConsole().is_err() {
             // A console may already be attached (for example when launched
             // from an existing terminal); still refresh the handles below.
-        }
-        if let Ok(stdout) = GetStdHandle(STD_OUTPUT_HANDLE) {
-            let _ = SetStdHandle(STD_OUTPUT_HANDLE, stdout);
-        }
-        if let Ok(stderr) = GetStdHandle(STD_ERROR_HANDLE) {
-            let _ = SetStdHandle(STD_ERROR_HANDLE, stderr);
         }
         // UTF-8 so Chinese log lines render correctly on modern consoles.
         let _ = SetConsoleOutputCP(65001);

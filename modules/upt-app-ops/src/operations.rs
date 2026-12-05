@@ -758,7 +758,9 @@ pub fn read_chip(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)] // signature required by the sidecar-routing milestone
+// The parameter list is the caller's fields as they arrive; bundling them here
+// would only move the same values into a struct at every call site.
+#[allow(clippy::too_many_arguments)]
 pub fn write_chip(
     state: &mut AppState,
     data: &[u8],

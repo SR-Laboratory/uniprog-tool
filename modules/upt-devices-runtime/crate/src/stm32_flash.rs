@@ -2153,12 +2153,15 @@ impl<'a> InternalFlash<'a> {
             // The number's position, and the parallelism field, come from the
             // register description: the blocks this driver was written for put
             // the number at bit 3 and have no parallelism field, while an H7
-            // part's encoder decides both. A shift
-            // that does not fit the word would drop the number silently, so it
-            // is refused rather than masked.
+            // part's encoder decides both. A shift of 32 or more is refused,
+            // and so is a number whose bits would run past the top of the
+            // word: silently masking either one would erase the wrong sector.
             let page = sector
                 .number
                 .checked_shl(registers.page_shift)
+                .filter(|_| {
+                    registers.page_shift == 0 || (sector.number >> (32 - registers.page_shift)) == 0
+                })
                 .ok_or_else(|| {
                     SwdError::new(
                         "erase",
