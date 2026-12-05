@@ -3,7 +3,12 @@ import { computed, ref, watch } from 'vue'
 
 import { useProgStore } from '@/stores/prog'
 
-import { AUTO_STEP_KEYS, parseAutoOrder, useSettingsStore, type AutoStepKey } from '@/stores/settings'
+import {
+  AUTO_STEP_KEYS,
+  parseAutoOrder,
+  useSettingsStore,
+  type AutoStepKey,
+} from '@/stores/settings'
 
 import { useSpiNor } from '@/services/spiNor'
 

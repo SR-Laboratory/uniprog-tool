@@ -26,8 +26,15 @@ const MASK_FAMILY_FIELDS = ['sr_bsy_mask', 'sr_error_mask', 'cr_page_erase', 'cr
 // reports whether the numbers have been checked on a part rather than adding a
 // number an operation needs, so a family without it is still complete.
 const REQUIRED_FAMILY_FIELDS = [
-  'controller', 'regs_base', 'page_source', 'size_reg', 'program', 'erase',
-  'banks', 'sector_map', ...MASK_FAMILY_FIELDS,
+  'controller',
+  'regs_base',
+  'page_source',
+  'size_reg',
+  'program',
+  'erase',
+  'banks',
+  'sector_map',
+  ...MASK_FAMILY_FIELDS,
 ]
 // The erase unit is not always a family property: on F0/F1/F3 the page size is
 // carried by each part, so a family that says so is complete without one.
@@ -62,7 +69,8 @@ const familyMissing = (entry) => {
   }
   if (entry.optr_dual_bit_small !== undefined && entry.optr_dual_bit === undefined) {
     missing.push('optr_dual_bit')
-  }  if (entry.optr_dual_bit_clear !== undefined && typeof entry.optr_dual_bit_clear !== 'boolean') {
+  }
+  if (entry.optr_dual_bit_clear !== undefined && typeof entry.optr_dual_bit_clear !== 'boolean') {
     missing.push('optr_dual_bit_clear(true|false)')
   }
   if (entry.sector_map !== undefined && !['uniform', 'f4_pattern'].includes(entry.sector_map)) {
@@ -229,7 +237,9 @@ function collectEntries() {
         const entry = families[name] ?? {}
         const missing = familyMissing(entry)
         const record = {
-          id: Number(entry.device_id ?? 0).toString(16).toUpperCase(),
+          id: Number(entry.device_id ?? 0)
+            .toString(16)
+            .toUpperCase(),
           controller: CONTROLLER_CODE[entry.controller] ?? 0xff,
           // The low four bits describe how the part is programmed and how its
           // banks are decided. Bit four records that the family was checked on

@@ -56,7 +56,13 @@ const stale =
   sources.some((source) => newest(source) > fs.statSync(assembled).mtimeMs)
 
 if (stale) {
-  if (run(process.execPath, [path.join(root, 'tools', 'assemble.mjs'), '--profile', profile], root) !== 0) {
+  if (
+    run(
+      process.execPath,
+      [path.join(root, 'tools', 'assemble.mjs'), '--profile', profile],
+      root,
+    ) !== 0
+  ) {
     fail('assembler failed')
   }
 }

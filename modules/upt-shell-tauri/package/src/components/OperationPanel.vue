@@ -158,7 +158,7 @@ function disableVccOutput() {
 function onVccTargetChange(value: string | number) {
   if (store.vccOutputEnabled || store.vccFollowChip || store.isRunning) return
   const target = Number(value)
-    if (!(VCC_LEVELS_MV as readonly number[]).includes(target)) return
+  if (!(VCC_LEVELS_MV as readonly number[]).includes(target)) return
   const old = voltageLabel.value
   const next = (target / 1000).toFixed(1)
   store.vccTargetMv = target
@@ -412,7 +412,6 @@ onMounted(async () => {
       >
         {{ store.status === 'success' ? t('action.reconnect') : t('action.connect') }}
       </button>
-
     </section>
 
     <div class="divider" />
