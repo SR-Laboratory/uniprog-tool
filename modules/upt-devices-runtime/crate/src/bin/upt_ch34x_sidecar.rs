@@ -1384,6 +1384,59 @@ struct Session {
     backend: SessionBackend,
 }
 
+/// The one table of operations an open session can run.
+///
+/// Adding an operation is a change here and nowhere else: the request envelope
+/// is shared, and the backend only decides which handler a name resolves to.
+fn dispatch_operation(
+    id: u64,
+    op: &Value,
+    sid: &str,
+    backend: &mut SessionBackend,
+    data: &[u8],
+    events: &mut dyn Write,
+) -> Value {
+    let op_name = op.get("op").and_then(Value::as_str).unwrap_or("");
+    trace_request(op_name, op, sid);
+    match backend {
+        SessionBackend::Programmer(device) => match op_name {
+            "spi_transact" => handle_spi_transact(id, op, device),
+            "gpio_set" => {
+                eprintln!("[upt_ch34x_sidecar] gpio_set denied");
+                error_response(
+                    id,
+                    CAPABILITY_NOT_EXPOSED,
+                    "capability not exposed: gpio_set",
+                )
+            }
+            other => error_response(
+                id,
+                CAPABILITY_NOT_EXPOSED,
+                format!("capability not exposed: {other}"),
+            ),
+        },
+        SessionBackend::Swd { adapter, shape } => match op_name {
+            "swd_enter" => handle_swd_enter(id, op, adapter),
+            "swd_identify" => handle_swd_identify(id, op, adapter, shape),
+            "swd_power_up" => handle_swd_power_up(id, adapter),
+            "swd_read_word" => handle_swd_read_word(id, op, adapter, shape),
+            "swd_write_word" => handle_swd_write_word(id, op, adapter, shape),
+            "swd_read_memory" => handle_swd_read_memory(id, op, adapter, shape),
+            "swd_read_words" => handle_swd_read_words(id, op, adapter, shape),
+            "swd_program_internal" => {
+                handle_swd_program_internal(id, op, adapter, shape, data, events)
+            }
+            "swd_erase_internal" => handle_swd_erase_internal(id, op, adapter, shape, events),
+            "swd_spi_transfer" => handle_swd_spi_transfer(id, op, adapter, shape),
+            other => error_response(
+                id,
+                CAPABILITY_NOT_EXPOSED,
+                format!("capability not exposed: {other}"),
+            ),
+        },
+    }
+}
+
 fn main() {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -1497,56 +1550,7 @@ fn main() {
                 match session.as_mut() {
                     Some(current) if current.id == sid => {
                         let op = params.get("op").cloned().unwrap_or_else(|| json!({}));
-                        let op_name = op.get("op").and_then(Value::as_str).unwrap_or("");
-                        trace_request(op_name, &op, sid);
-                        match &mut current.backend {
-                            SessionBackend::Programmer(device) => match op_name {
-                                "spi_transact" => handle_spi_transact(id, &op, device),
-                                "gpio_set" => {
-                                    eprintln!("[upt_ch34x_sidecar] gpio_set denied");
-                                    error_response(
-                                        id,
-                                        CAPABILITY_NOT_EXPOSED,
-                                        "capability not exposed: gpio_set",
-                                    )
-                                }
-                                other => error_response(
-                                    id,
-                                    CAPABILITY_NOT_EXPOSED,
-                                    format!("capability not exposed: {other}"),
-                                ),
-                            },
-                            SessionBackend::Swd { adapter, shape } => match op_name {
-                                "swd_enter" => handle_swd_enter(id, &op, adapter),
-                                "swd_identify" => handle_swd_identify(id, &op, adapter, shape),
-                                "swd_power_up" => handle_swd_power_up(id, adapter),
-                                "swd_read_word" => handle_swd_read_word(id, &op, adapter, shape),
-                                "swd_write_word" => handle_swd_write_word(id, &op, adapter, shape),
-                                "swd_read_memory" => {
-                                    handle_swd_read_memory(id, &op, adapter, shape)
-                                }
-                                "swd_read_words" => handle_swd_read_words(id, &op, adapter, shape),
-                                "swd_program_internal" => handle_swd_program_internal(
-                                    id,
-                                    &op,
-                                    adapter,
-                                    shape,
-                                    &data,
-                                    &mut writer,
-                                ),
-                                "swd_erase_internal" => {
-                                    handle_swd_erase_internal(id, &op, adapter, shape, &mut writer)
-                                }
-                                "swd_spi_transfer" => {
-                                    handle_swd_spi_transfer(id, &op, adapter, shape)
-                                }
-                                other => error_response(
-                                    id,
-                                    CAPABILITY_NOT_EXPOSED,
-                                    format!("capability not exposed: {other}"),
-                                ),
-                            },
-                        }
+                        dispatch_operation(id, &op, sid, &mut current.backend, &data, &mut writer)
                     }
                     _ => not_open(id, "execute"),
                 }
