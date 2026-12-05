@@ -498,54 +498,6 @@ impl FamilyControl {
     }
 }
 
-/// One family's flash parameters, all of them carried by data.
-///
-/// Nothing here is derived from a device id at run time: the values come from
-/// the family table that ships with the library. A family with a missing field
-/// must be refused rather than filled in with a plausible default.
-#[derive(Debug, Clone, Copy)]
-pub struct FamilyParams {
-    pub controller: Stm32Controller,
-    /// Base of the flash register block.
-    pub regs_base: u32,
-    /// Erase unit with the part configured as one bank.
-    pub page_single: u32,
-    /// Erase unit with both banks enabled; equal to `page_single` when the
-    /// family has no such choice.
-    pub page_dual: u32,
-    /// Where the part reports its flash size. Not diagnostics: the size decides
-    /// the page size on the families that split by capacity.
-    pub size_reg: u32,
-    /// Bytes written per programming step: 2 for the halfword controllers,
-    /// 16 or 32 for H7.
-    pub block: u32,
-}
-
-/// One family's parameters with every field present, as read from a table that
-/// could have been incomplete.
-///
-/// The caller builds this from data and gets an error naming the missing field,
-/// so a half-described family is refused instead of programmed through
-/// defaults.
-pub fn family_params(
-    controller: Option<Stm32Controller>,
-    regs_base: Option<u32>,
-    page_single: Option<u32>,
-    page_dual: Option<u32>,
-    size_reg: Option<u32>,
-    block: Option<u32>,
-) -> Result<FamilyParams, SwdError> {
-    let missing = |field: &'static str| SwdError::new("family", format!("missing {field}"));
-    Ok(FamilyParams {
-        controller: controller.ok_or_else(|| missing("controller"))?,
-        regs_base: regs_base.ok_or_else(|| missing("regs_base"))?,
-        page_single: page_single.ok_or_else(|| missing("page_single"))?,
-        page_dual: page_dual.ok_or_else(|| missing("page_dual"))?,
-        size_reg: size_reg.ok_or_else(|| missing("size_reg"))?,
-        block: block.ok_or_else(|| missing("block"))?,
-    })
-}
-
 /// The four register offsets of one controller's block.
 ///
 /// One row per controller, because the blocks are not one layout with a register
@@ -632,29 +584,6 @@ impl BlockOffsets {
 }
 
 impl FlashRegisters {
-    /// Build the register description from a family's data.
-    ///
-    /// The four addresses come from the row for that controller, and no row is
-    /// derived from another: an F1 description and an L4 description differ in
-    /// the key, the status and the control address, and only the F1 one has an
-    /// address register.
-    ///
-    /// These parameters carry no masks, so the description names no busy signal
-    /// and keeps the error and page erase bits this driver has always used; a
-    /// family that travels with its own numbers uses
-    /// [`from_numbers`](Self::from_numbers) instead. The completion flag still
-    /// comes from the controller, because the position it sits at is a property
-    /// of the block rather than of the family.
-    pub const fn from_family(params: &FamilyParams) -> Self {
-        Self::from_numbers(
-            params.controller,
-            params.regs_base,
-            0,
-            STATUS_ERRORS,
-            CONTROL_PAGE_ERASE,
-        )
-    }
-
     /// Build a register description and masks from a family's own numbers.
     ///
     /// The addresses follow the controller, because the register order differs
@@ -783,11 +712,10 @@ impl FlashRegisters {
 
 /// A family's flash controller as a caller describes it on an operation.
 ///
-/// Unlike [`FamilyParams`], which is the shape the library's table is read
-/// into, this is exactly what the erase and program paths act on: the layout
-/// selector, the register base, the programming width, and the masks that say
-/// how the controller reports and starts an operation. The sidecar keeps no
-/// family table, so these numbers travel with the operation that uses them.
+/// This is what the erase and program paths act on: the layout selector, the
+/// register base, the programming width, and the masks that say how the
+/// controller reports and starts an operation. The sidecar keeps no family
+/// table, so these numbers travel with the operation that uses them.
 #[derive(Debug, Clone, Copy)]
 pub struct FlashFamily {
     /// Which controller the family carries.
@@ -3887,24 +3815,10 @@ pub(crate) mod tests {
 mod family_tests {
     use super::*;
 
-    fn params(controller: Stm32Controller, regs_base: u32) -> FamilyParams {
-        FamilyParams {
-            controller,
-            regs_base,
-            page_single: 2048,
-            page_dual: 2048,
-            size_reg: 0x1FFF_75E0,
-            block: if controller == Stm32Controller::H7 {
-                32
-            } else {
-                2
-            },
-        }
-    }
-
     /// The four addresses one controller's row places, read at one base.
     fn placed(controller: Stm32Controller, base: u32) -> (u32, u32, u32, Option<u32>) {
-        let registers = FlashRegisters::from_family(&params(controller, base));
+        let registers =
+            FlashRegisters::from_numbers(controller, base, 0, STATUS_ERRORS, CONTROL_PAGE_ERASE);
         (
             registers.key,
             registers.status,
@@ -3926,7 +3840,13 @@ mod family_tests {
         // And the row describes the block that was compiled in, register for
         // register: an operation that names a family and one that names none
         // have to address the same part.
-        let from_row = FlashRegisters::from_family(&params(Stm32Controller::F1, base));
+        let from_row = FlashRegisters::from_numbers(
+            Stm32Controller::F1,
+            base,
+            0,
+            STATUS_ERRORS,
+            CONTROL_PAGE_ERASE,
+        );
         let built_in = FlashRegisters::f1();
         assert_eq!(from_row.key, built_in.key);
         assert_eq!(from_row.status, built_in.status);
@@ -3947,7 +3867,16 @@ mod family_tests {
             placed(Stm32Controller::F2, base),
             (base + 0x04, base + 0x0C, base + 0x10, None)
         );
-        assert!(FlashRegisters::from_family(&params(Stm32Controller::F2, base)).page_in_control);
+        assert!(
+            FlashRegisters::from_numbers(
+                Stm32Controller::F2,
+                base,
+                0,
+                STATUS_ERRORS,
+                CONTROL_PAGE_ERASE
+            )
+            .page_in_control
+        );
     }
 
     #[test]
@@ -3982,7 +3911,13 @@ mod family_tests {
         // no address register because the page address goes into the control
         // register.
         let base = 0x5200_2000;
-        let registers = FlashRegisters::from_family(&params(Stm32Controller::H7, base));
+        let registers = FlashRegisters::from_numbers(
+            Stm32Controller::H7,
+            base,
+            0,
+            STATUS_ERRORS,
+            CONTROL_PAGE_ERASE,
+        );
         assert_eq!(registers.key, base + 0x04);
         assert_eq!(registers.status, base + 0x10);
         assert_eq!(registers.control, base + 0x0C);
@@ -4084,30 +4019,6 @@ mod family_tests {
         assert_eq!(Stm32Controller::L4.lock_bit(), 1 << 31);
         assert_eq!(Stm32Controller::H7.lock_bit(), 1 << 0);
     }
-
-    #[test]
-    fn a_family_with_a_missing_field_is_refused_by_name() {
-        let error = family_params(
-            Some(Stm32Controller::L4),
-            Some(0x4002_2000),
-            Some(2048),
-            Some(2048),
-            None,
-            Some(8),
-        )
-        .expect_err("size_reg is missing");
-        assert!(error.detail.contains("size_reg"), "{error}");
-        let error = family_params(
-            None,
-            Some(0x4002_2000),
-            Some(2048),
-            Some(2048),
-            Some(0x1FFF_75E0),
-            Some(2),
-        )
-        .expect_err("controller is missing");
-        assert!(error.detail.contains("controller"), "{error}");
-    }
 }
 
 #[cfg(test)]
@@ -4115,23 +4026,24 @@ mod mechanism_tests {
     use super::tests::FakePort;
     use super::*;
 
-    fn params(controller: Stm32Controller, block: u32) -> FamilyParams {
-        FamilyParams {
-            controller,
-            regs_base: 0x4002_2000,
-            page_single: 2048,
-            page_dual: 2048,
-            size_reg: 0x1FFF_75E0,
-            block,
-        }
-    }
-
     #[test]
     fn the_start_bit_used_by_an_erase_comes_from_the_controller() {
         // The register description is what the erase path reads, so this is the
         // value that actually decides where the erase starts.
-        let f1 = FlashRegisters::from_family(&params(Stm32Controller::F1, 2));
-        let f2 = FlashRegisters::from_family(&params(Stm32Controller::F2, 2));
+        let f1 = FlashRegisters::from_numbers(
+            Stm32Controller::F1,
+            2,
+            0,
+            STATUS_ERRORS,
+            CONTROL_PAGE_ERASE,
+        );
+        let f2 = FlashRegisters::from_numbers(
+            Stm32Controller::F2,
+            2,
+            0,
+            STATUS_ERRORS,
+            CONTROL_PAGE_ERASE,
+        );
         assert_eq!(f1.start_bit, 1 << 6);
         assert_eq!(f2.start_bit, 1 << 16);
         assert_ne!(f1.start_bit, f2.start_bit);
