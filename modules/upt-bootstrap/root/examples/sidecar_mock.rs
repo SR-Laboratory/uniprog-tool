@@ -339,13 +339,14 @@ fn main() {
                         "protocol_version": 2,
                         "protocol": { "major": 2, "minor": 0 },
                         "also_supports": [1],
-                        "capabilities": {
-                            "spi": {
-                                "pins": ["CS0", "SCK", "MOSI", "MISO"],
-                                "max_frame": 4092,
-                                "max_freq_khz": 60_000
-                            }
-                        }
+                    "capabilities": {
+                        "spi": {
+                            "pins": ["CS0", "SCK", "MOSI", "MISO"],
+                            "max_frame": 4092,
+                            "max_freq_khz": 60_000
+                        },
+                        "flat_operations": true
+                    }
                     }),
                 )
             }
@@ -384,6 +385,24 @@ fn main() {
                 }
             }
             "execute" => handle_execute(id, &params, open_session_id.as_deref()),
+            // A Pulsar caller names the operation at the top level. The mock
+            // keeps one implementation, so the flat form is folded back into
+            // the request shape that implementation reads.
+            other if other.contains('.') => {
+                let mut inner = params.clone();
+                if let Some(object) = inner.as_object_mut() {
+                    object.remove("session_id");
+                    object.insert("op".into(), json!(other.replace('.', "_")));
+                }
+                handle_execute(
+                    id,
+                    &json!({
+                        "session_id": params.get("session_id").cloned().unwrap_or(Value::Null),
+                        "op": inner,
+                    }),
+                    open_session_id.as_deref(),
+                )
+            }
             _ => error_response(id, METHOD_NOT_FOUND, format!("method not found: {method}")),
         };
 

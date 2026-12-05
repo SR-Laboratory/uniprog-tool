@@ -306,6 +306,8 @@ pub struct SidecarClient {
     pending_data: Vec<u8>,
     /// How long to wait for one answer, when a caller sets a bound.
     request_timeout: Option<std::time::Duration>,
+    /// Whether the sidecar takes an operation named at the top level.
+    flat_operations: bool,
 }
 
 impl SidecarClient {
@@ -316,12 +318,32 @@ impl SidecarClient {
             sessions: std::collections::HashMap::new(),
             pending_data: Vec::new(),
             request_timeout: None,
+            flat_operations: false,
         }
     }
 
     /// Bound how long one request may wait for its answer.
     pub fn set_request_timeout(&mut self, timeout: std::time::Duration) {
         self.request_timeout = Some(timeout);
+    }
+
+    /// The method name an operation travels under, given the sidecar's shape.
+    fn operation_method(&self, flat: &'static str) -> &'static str {
+        if self.flat_operations {
+            flat
+        } else {
+            "execute"
+        }
+    }
+
+    /// The parameters for one operation in whichever shape the sidecar speaks.
+    fn operation_params(&self, session_id: &str, nested_name: &str, mut fields: Value) -> Value {
+        if self.flat_operations {
+            fields["session_id"] = json!(session_id);
+            return fields;
+        }
+        fields["op"] = json!(nested_name);
+        json!({ "session_id": session_id, "op": fields })
     }
 
     /// Perform the `handshake` method and verify the protocol version.
@@ -371,6 +393,10 @@ impl SidecarClient {
                 return Err("capability_missing: spi.max_frame".to_string());
             }
         }
+        self.flat_operations = result
+            .pointer("/capabilities/flat_operations")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Ok(())
     }
 
@@ -605,17 +631,18 @@ impl SidecarClient {
         page_size: usize,
         family: Option<&FlashFamily>,
     ) -> Result<usize, String> {
-        let mut op = json!({
-            "op": "swd_erase_internal",
+        let mut fields = json!({
             "address": address,
             "length": length,
             "page_size": page_size,
             "deadline_ms": ERASE_DEADLINE_MS,
         });
         if let Some(family) = family {
-            op["family"] = family.to_op();
+            fields["family"] = family.to_op();
         }
-        let result = self.execute(session_id, &op)?;
+        let params = self.operation_params(session_id, "swd_erase_internal", fields);
+        let method = self.operation_method("swd.erase");
+        let result = self.request(method, params)?;
         Ok(result.get("erased").and_then(Value::as_u64).unwrap_or(0) as usize)
     }
 
@@ -659,25 +686,21 @@ impl SidecarClient {
         progress: bool,
         on_event: &mut dyn FnMut(&Value),
     ) -> Result<usize, String> {
-        let mut op = json!({
-            "op": "swd_program_internal",
+        let mut fields = json!({
             "address": address,
             "page_size": page_size,
             "data": { "inline": data.len() },
             "deadline_ms": PROGRAM_DEADLINE_MS,
         });
         if progress {
-            op["progress"] = json!(true);
+            fields["progress"] = json!(true);
         }
         if let Some(family) = family {
-            op["family"] = family.to_op();
+            fields["family"] = family.to_op();
         }
-        let result = self.request_with_data_and_events(
-            "execute",
-            json!({ "session_id": session_id, "op": op }),
-            data,
-            on_event,
-        )?;
+        let params = self.operation_params(session_id, "swd_program_internal", fields);
+        let method = self.operation_method("swd.program");
+        let result = self.request_with_data_and_events(method, params, data, on_event)?;
         Ok(result.get("written").and_then(Value::as_u64).unwrap_or(0) as usize)
     }
 
@@ -691,8 +714,7 @@ impl SidecarClient {
         family: Option<&FlashFamily>,
         on_progress: &mut dyn FnMut(usize, usize),
     ) -> Result<usize, String> {
-        let mut op = json!({
-            "op": "swd_erase_internal",
+        let mut fields = json!({
             "address": address,
             "length": length,
             "page_size": page_size,
@@ -700,10 +722,12 @@ impl SidecarClient {
             "deadline_ms": ERASE_DEADLINE_MS,
         });
         if let Some(family) = family {
-            op["family"] = family.to_op();
+            fields["family"] = family.to_op();
         }
+        let params = self.operation_params(session_id, "swd_erase_internal", fields);
+        let method = self.operation_method("swd.erase");
         let mut events = |event: &Value| report_progress(event, on_progress);
-        let result = self.execute_with_events(session_id, &op, &mut events)?;
+        let result = self.request_with_events(method, params, &mut events)?;
         Ok(result.get("erased").and_then(Value::as_u64).unwrap_or(0) as usize)
     }
 
@@ -1774,5 +1798,62 @@ mod tests {
             .swd_read_memory("sess-1", 0, 4)
             .expect("the read answers");
         assert_eq!(bytes, vec![1, 2, 3, 4]);
+    }
+
+    /// A transport that answers from a script and keeps what was sent.
+    struct ScriptedRecordingTransport {
+        frames: std::sync::Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
+        sent: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl SidecarTransport for ScriptedRecordingTransport {
+        fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+            self.sent.lock().expect("sent").push(bytes.to_vec());
+            Ok(())
+        }
+
+        fn send_with_data(&mut self, json: &[u8], _data: &[u8]) -> Result<(), String> {
+            self.sent.lock().expect("sent").push(json.to_vec());
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Result<Vec<u8>, String> {
+            Ok(self.frames.lock().expect("frames").remove(0).0)
+        }
+
+        fn recv_with_data(&mut self) -> Result<(Vec<u8>, Vec<u8>), String> {
+            Ok(self.frames.lock().expect("frames").remove(0))
+        }
+    }
+
+    #[test]
+    fn an_operation_travels_flat_when_the_sidecar_takes_it_that_way() {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let transport = ScriptedRecordingTransport {
+            frames: std::sync::Mutex::new(vec![
+                (
+                    br#"{"id":1,"result":{"protocol_version":2,"protocol":{"major":2},"capabilities":{"spi":{"max_frame":4092},"flat_operations":true}}}"#.to_vec(),
+                    Vec::new(),
+                ),
+                (br#"{"id":2,"result":{"written":2}}"#.to_vec(), Vec::new()),
+            ]),
+            sent: std::sync::Arc::clone(&sent),
+        };
+        let mut client = SidecarClient::new(Box::new(transport));
+        client
+            .handshake("test", "1.0.0", &spi_capabilities())
+            .expect("handshake");
+        client
+            .swd_program_internal("sess", 0, &[1, 2], 2, None)
+            .expect("program");
+
+        let sent = sent.lock().expect("sent");
+        let request: Value = serde_json::from_slice(sent[1].as_slice()).expect("json");
+        assert_eq!(request.get("method"), Some(&json!("swd.program")));
+        assert_eq!(request["params"]["data"]["inline"], json!(2));
+        assert!(
+            request["params"].get("op").is_none(),
+            "nothing is nested when the name is flat"
+        );
     }
 }
