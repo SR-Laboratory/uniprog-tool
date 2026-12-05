@@ -32,9 +32,10 @@
 ## 背景
 
 UniProgrammer 是经典 CH341/CH347 编程工具的现代重写。协议层参考
-[flashrom](https://www.flashrom.org/) 和
-[IMSProg](https://github.com/bigbigmdm/IMSProg)，并在芯片命令与
-USB/串口传输之间做了清晰分层。
+[flashrom](https://www.flashrom.org/)（GPL-2.0-or-later）和
+[IMSProg](https://github.com/bigbigmdm/IMSProg)（GPL-3.0），并在芯片命令与
+USB/串口传输之间做了清晰分层。两者都是 GNU GPL 下的自由软件；本项目采用
+GPL-3.0-or-later，来自它们的代码保留各自的版权声明。
 
 ## 功能特性
 

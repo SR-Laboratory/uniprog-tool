@@ -34,9 +34,12 @@
 ## Background
 
 UniProgrammer is a modern rewrite of classic CH341/CH347 programming tools.
-The protocol layer is ported from [flashrom](https://www.flashrom.org/) and
-[IMSProg](https://github.com/bigbigmdm/IMSProg), with a clean separation
-between chip commands and the USB/serial transport underneath.
+The protocol layer is ported from [flashrom](https://www.flashrom.org/)
+(GPL-2.0-or-later) and [IMSProg](https://github.com/bigbigmdm/IMSProg)
+(GPL-3.0), with a clean separation between chip commands and the USB/serial
+transport underneath. Both are free software under the GNU GPL; this project
+is GPL-3.0-or-later, and the copyright notices of the code that came from them
+stay with that code.
 
 ## Features
 
