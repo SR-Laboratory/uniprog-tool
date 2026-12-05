@@ -1203,8 +1203,6 @@ const SWD_ID_SOURCES: &[(u32, u32, &str)] = &[
 /// part, and a wrong one simply produces no answer. Whichever answers is
 /// remembered in the result so later calls can reuse it.
 ///
-/// Ask the part on the selected debug adapter who it is.
-///
 /// Kept as a plain function rather than a command so the ordinary chip
 /// detection can reuse it: from a user's point of view a part reached over its
 /// debug port is detected the same way as any other chip.

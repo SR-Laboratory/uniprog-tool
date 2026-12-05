@@ -783,9 +783,7 @@ impl ProgrammerHal for Ch347 {
     }
 }
 
-// ═════════════════════════ CH347F via official CH34X.DLL ═════════════════════
-//
-// ═══════════════════ CH34X.DLL HAL（Windows 默认后端） ════════════════════════
+// ═════════════════════════ CH34X.DLL HAL（Windows 默认后端） ═════════════════
 //
 // Windows 上普通用户安装 WCH 官方驱动即可使用，不需要 WinUSB/Zadig。
 // CH341 / CH347T / CH347F 三种芯片统一走官方 DLL：

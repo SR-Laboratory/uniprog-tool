@@ -144,14 +144,12 @@ impl<'a> SerialFlash<'a> {
         self.wait_ready(10_000)
     }
 
-    /// Program an arbitrary run of bytes, splitting it across pages.
+    /// Program an arbitrary run of bytes, splitting it across pages and
+    /// reporting progress as it goes.
     ///
     /// A page program cannot cross a page boundary, so the run is cut at each
-    /// boundary before being handed to the part.
-    /// Program an arbitrary run of bytes, reporting progress as it goes.
-    ///
-    /// A whole part takes minutes, so a progress report is the difference
-    /// between "working" and "hung".
+    /// boundary before being handed to the part. A whole part takes minutes, so
+    /// a progress report is the difference between "working" and "hung".
     pub fn program(
         &mut self,
         address: u32,
@@ -170,8 +168,7 @@ impl<'a> SerialFlash<'a> {
         Ok(())
     }
 
-    /// Erase every sector needed to cover a run of bytes.
-    /// Erase every sector covered by a run of bytes, reporting progress.
+    /// Erase every sector needed to cover a run of bytes, reporting progress.
     pub fn erase_range(
         &mut self,
         address: u32,
