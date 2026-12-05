@@ -67,13 +67,6 @@ impl<'a> SidecarNor<'a> {
         nor_ops::erase_chip(&mut bus)
     }
 
-    /// Write-enable (`[0x06]`) and erase the 4 KiB sector containing `addr`
-    /// (`[0x20, a2, a1, a0]`).
-    pub fn erase_sector(&mut self, addr: usize) -> Result<(), String> {
-        let mut bus = self.bus();
-        nor_ops::erase_sector(&mut bus, addr)
-    }
-
     /// Read back `data` from `addr` and return a readable first-mismatch error.
     pub fn verify(&mut self, addr: usize, data: &[u8]) -> Result<(), String> {
         let mut bus = self.bus();

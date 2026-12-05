@@ -4,8 +4,6 @@
 //! the same NOR command logic works with built-in CH34X programmers, serprog
 //! programmers, and sidecar adapter plugins.
 
-use serde::Serialize;
-
 use crate::spi_bus::SpiBus;
 
 /// SPI NOR page-program payload limit.
@@ -98,16 +96,6 @@ pub fn erase_chip(bus: &mut dyn SpiBus) -> Result<(), String> {
     Ok(())
 }
 
-/// Write-enable (`[0x06]`) and erase the 4 KiB sector containing `addr`
-/// (`[0x20, a2, a1, a0]`).
-pub fn erase_sector(bus: &mut dyn SpiBus, addr: usize) -> Result<(), String> {
-    let a = addr24(addr)?;
-    write_enable(bus)?;
-    let write = [0x20, (a >> 16) as u8, (a >> 8) as u8, a as u8];
-    bus.transact(&write, 0)?;
-    Ok(())
-}
-
 /// Read back `data` from `addr` and return a readable first-mismatch error.
 pub fn verify(bus: &mut dyn SpiBus, addr: usize, data: &[u8]) -> Result<(), String> {
     let actual = read(bus, addr, data.len())?;
@@ -134,75 +122,6 @@ pub fn nor_bp_bits(sr1: u8, sr2: u8) -> u8 {
         } else {
             0
         }
-}
-
-/// Raw status-register snapshot used by the generic write-protect commands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NorWpStatus {
-    pub sr1: u8,
-    pub sr2: u8,
-    pub sr3: u8,
-    pub bp_bits: u8,
-    pub write_protected: bool,
-}
-
-/// Read SR1/SR2/SR3 and report the current SPI NOR write-protection state.
-///
-/// SR1 is mandatory and its read error propagates. SR2 and SR3 are optional
-/// on many parts, so a failed SR2/SR3 read is recorded as `0xFF`, matching
-/// the built-in NOR path in `core`.
-pub fn wp_status(bus: &mut dyn SpiBus) -> Result<NorWpStatus, String> {
-    let sr1 = bus.transact(&[0x05], 1)?;
-    let sr1 = *sr1
-        .first()
-        .ok_or_else(|| "SPI NOR SR1 read returned no data".to_string())?;
-    let sr2 = bus
-        .transact(&[0x35], 1)
-        .ok()
-        .and_then(|v| v.first().copied())
-        .unwrap_or(0xFF);
-    let sr3 = bus
-        .transact(&[0x15], 1)
-        .ok()
-        .and_then(|v| v.first().copied())
-        .unwrap_or(0xFF);
-    let bp_bits = nor_bp_bits(sr1, sr2);
-    Ok(NorWpStatus {
-        sr1,
-        sr2,
-        sr3,
-        bp_bits,
-        write_protected: bp_bits != 0,
-    })
-}
-
-/// Disable the SPI NOR block-protect bits and report the resulting status.
-///
-/// The sequence clears BP0..BP2 in SR1 via `WRSR` and, when SR2 is present
-/// and BP4 (bit 6) is set, clears it via `WRSR2`. `EWSR` covers legacy parts
-/// that predate WREN-gated `WRSR`; `WREN` covers modern parts, and both are
-/// harmless on the other family.
-///
-/// Limitation: SRP (status-register-protect) and hardware WP# handling are
-/// intentionally not implemented; on parts with those protections enabled the
-/// register write may be ignored and the returned status will still show
-/// `write_protected == true`.
-pub fn wp_disable(bus: &mut dyn SpiBus) -> Result<NorWpStatus, String> {
-    let before = wp_status(bus)?;
-    if !before.write_protected {
-        return Ok(before);
-    }
-
-    bus.transact(&[0x50], 0)?; // EWSR (legacy parts)
-    bus.transact(&[0x06], 0)?; // WREN (modern parts)
-    bus.transact(&[0x01, before.sr1 & !BP_MASK_SR1], 0)?; // WRSR
-
-    if before.sr2 != 0xFF && (before.sr2 & 0x40) != 0 {
-        bus.transact(&[0x06], 0)?; // WREN again
-        bus.transact(&[0x31, before.sr2 & !0x40], 0)?; // WRSR2
-    }
-
-    wp_status(bus)
 }
 
 #[cfg(test)]
