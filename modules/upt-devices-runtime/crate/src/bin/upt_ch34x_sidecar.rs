@@ -19,7 +19,7 @@ use upt_devices::swd::{
 };
 use upt_devices::target::TargetAccess;
 
-const FRAME_HEADER_LEN: usize = 4;
+const FRAME_HEADER_LEN: usize = 8;
 const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
 
 const CAPABILITY_NOT_EXPOSED: i32 = -32001;
@@ -32,40 +32,54 @@ const SERVER_ERROR: i32 = -32000;
 // Frame helpers (same wire format as examples/serprog_sidecar.rs).
 // ---------------------------------------------------------------------------
 
-fn encode_frame(payload: &[u8]) -> Result<Vec<u8>, String> {
-    let len = u32::try_from(payload.len())
-        .map_err(|_| format!("payload too large to frame: {} bytes", payload.len()))?;
-    let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + len as usize);
-    frame.extend_from_slice(&len.to_le_bytes());
-    frame.extend_from_slice(payload);
+fn encode_frame(json: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    let json_len = u32::try_from(json.len())
+        .map_err(|_| format!("json payload too large to frame: {} bytes", json.len()))?;
+    let data_len = u32::try_from(data.len())
+        .map_err(|_| format!("data payload too large to frame: {} bytes", data.len()))?;
+    let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + json.len() + data.len());
+    frame.extend_from_slice(&json_len.to_le_bytes());
+    frame.extend_from_slice(&data_len.to_le_bytes());
+    frame.extend_from_slice(json);
+    frame.extend_from_slice(data);
     Ok(frame)
 }
 
-fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), String> {
-    let frame = encode_frame(payload)?;
+fn write_frame<W: Write>(writer: &mut W, json: &[u8]) -> Result<(), String> {
+    let frame = encode_frame(json, &[])?;
     writer
         .write_all(&frame)
         .map_err(|e| format!("failed to write frame: {e}"))
 }
 
-fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, String> {
+fn read_frame<R: Read>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut header = [0u8; FRAME_HEADER_LEN];
     reader
         .read_exact(&mut header)
-        .map_err(|e| format!("failed to read 4-byte frame length header: {e}"))?;
+        .map_err(|e| format!("failed to read {FRAME_HEADER_LEN}-byte frame header: {e}"))?;
 
-    let payload_len = u32::from_le_bytes(header) as usize;
-    if payload_len > MAX_FRAME_LEN {
+    let json_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let data_len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if json_len > MAX_FRAME_LEN {
         return Err(format!(
-            "declared frame length {payload_len} exceeds maximum {MAX_FRAME_LEN}"
+            "declared json length {json_len} exceeds maximum {MAX_FRAME_LEN}"
+        ));
+    }
+    if data_len > MAX_FRAME_LEN {
+        return Err(format!(
+            "declared data length {data_len} exceeds maximum {MAX_FRAME_LEN}"
         ));
     }
 
-    let mut payload = vec![0u8; payload_len];
+    let mut json = vec![0u8; json_len];
     reader
-        .read_exact(&mut payload)
-        .map_err(|e| format!("failed to read frame payload of {payload_len} bytes: {e}"))?;
-    Ok(payload)
+        .read_exact(&mut json)
+        .map_err(|e| format!("failed to read json payload of {json_len} bytes: {e}"))?;
+    let mut data = vec![0u8; data_len];
+    reader
+        .read_exact(&mut data)
+        .map_err(|e| format!("failed to read data payload of {data_len} bytes: {e}"))?;
+    Ok((json, data))
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,8 +1286,8 @@ fn main() {
     eprintln!("[upt_ch34x_sidecar] ready");
 
     loop {
-        let payload = match read_frame(&mut reader) {
-            Ok(payload) => payload,
+        let (payload, data) = match read_frame(&mut reader) {
+            Ok((payload, data)) => (payload, data),
             Err(e) => {
                 eprintln!("[upt_ch34x_sidecar] read error: {e}");
                 break;
@@ -1305,6 +1319,16 @@ fn main() {
             }
             continue;
         };
+        // No method reads a data segment yet. Answering such a frame rather
+        // than dropping it keeps the stream aligned and tells the caller its
+        // bytes reached nothing.
+        if !data.is_empty() {
+            let failure = error_response(id, INVALID_PARAMS, "this method takes no data segment");
+            if !reply(&mut writer, &failure) {
+                break;
+            }
+            continue;
+        }
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
@@ -1476,10 +1500,23 @@ mod tests {
     #[test]
     fn frame_encode_decode_roundtrip() {
         let payload = b"{\"id\":7,\"method\":\"handshake\",\"params\":{}}";
-        let frame = encode_frame(payload).expect("payload should encode");
+        let frame = encode_frame(payload, &[]).expect("payload should encode");
         let mut cursor = &frame[..];
-        let decoded = read_frame(&mut cursor).expect("frame should decode");
-        assert_eq!(decoded, payload);
+        let (json, data) = read_frame(&mut cursor).expect("frame should decode");
+        assert_eq!(json, payload);
+        assert!(data.is_empty(), "no data segment was sent");
+        assert!(cursor.is_empty());
+    }
+
+    #[test]
+    fn a_frame_keeps_its_data_segment_after_the_json() {
+        let json = b"{\"id\":8}";
+        let data = [0x11u8, 0x22, 0x33];
+        let frame = encode_frame(json, &data).expect("both sections encode");
+        let mut cursor = &frame[..];
+        let (decoded_json, decoded_data) = read_frame(&mut cursor).expect("frame should decode");
+        assert_eq!(decoded_json, json);
+        assert_eq!(decoded_data, data);
         assert!(cursor.is_empty());
     }
 

@@ -648,7 +648,17 @@ impl SidecarTransport for ChildTransport {
     }
 
     fn recv(&mut self) -> Result<Vec<u8>, String> {
-        frame::read_frame(&mut self.stdout)
+        let frame = frame::read_frame(&mut self.stdout)?;
+        // Nothing reads a data segment yet; a frame that carried one is
+        // reported rather than silently stripped, so a caller cannot believe
+        // bytes travelled when they were dropped on arrival.
+        if !frame.data.is_empty() {
+            return Err(format!(
+                "a frame carried a {} byte data segment, which this build does not read",
+                frame.data.len()
+            ));
+        }
+        Ok(frame.json)
     }
 }
 
@@ -687,48 +697,74 @@ fn describe_rpc_error(code: i64, message: &str) -> String {
 pub mod frame {
     use std::io::{Read, Write};
 
-    pub const HEADER_LEN: usize = 4;
-    /// v1 frames are for validation traffic only, so keep a hard ceiling to
-    /// avoid unbounded allocation from a corrupt length field.
+    /// Two lengths: the JSON message, then the bare bytes that follow it.
+    ///
+    /// A frame that carries no data segment is the message it always was; the
+    /// second length is what lets a bulk payload travel beside the JSON instead
+    /// of being encoded into it.
+    pub const HEADER_LEN: usize = 8;
+    /// A hard ceiling per section, so a corrupt length cannot ask for an
+    /// unbounded allocation.
     pub const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
 
-    /// Encode `payload` as a 4-byte little-endian length prefix plus payload.
-    pub fn encode(payload: &[u8]) -> Result<Vec<u8>, String> {
-        let len = u32::try_from(payload.len())
-            .map_err(|_| format!("payload too large to frame: {} bytes", payload.len()))?;
-        let mut frame = Vec::with_capacity(HEADER_LEN + len as usize);
-        frame.extend_from_slice(&len.to_le_bytes());
-        frame.extend_from_slice(payload);
+    /// One frame as it arrives: the JSON message and its data segment.
+    #[derive(Debug)]
+    pub struct Frame {
+        pub json: Vec<u8>,
+        pub data: Vec<u8>,
+    }
+
+    /// Encode the two sections as one frame: both lengths, then both bodies.
+    pub fn encode(json: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+        let json_len = u32::try_from(json.len())
+            .map_err(|_| format!("json payload too large to frame: {} bytes", json.len()))?;
+        let data_len = u32::try_from(data.len())
+            .map_err(|_| format!("data payload too large to frame: {} bytes", data.len()))?;
+        let mut frame = Vec::with_capacity(HEADER_LEN + json.len() + data.len());
+        frame.extend_from_slice(&json_len.to_le_bytes());
+        frame.extend_from_slice(&data_len.to_le_bytes());
+        frame.extend_from_slice(json);
+        frame.extend_from_slice(data);
         Ok(frame)
     }
 
     /// Write one complete frame to `writer`.
-    pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), String> {
-        let frame = encode(payload)?;
+    pub fn write_frame<W: Write>(writer: &mut W, json: &[u8]) -> Result<(), String> {
+        let frame = encode(json, &[])?;
         writer
             .write_all(&frame)
             .map_err(|e| format!("failed to write frame: {e}"))
     }
 
     /// Read one complete frame from `reader`.
-    pub fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, String> {
+    pub fn read_frame<R: Read>(reader: &mut R) -> Result<Frame, String> {
         let mut header = [0u8; HEADER_LEN];
         reader
             .read_exact(&mut header)
-            .map_err(|e| format!("failed to read 4-byte frame length header: {e}"))?;
+            .map_err(|e| format!("failed to read {HEADER_LEN}-byte frame header: {e}"))?;
 
-        let payload_len = u32::from_le_bytes(header) as usize;
-        if payload_len > MAX_FRAME_LEN {
+        let json_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+        let data_len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        if json_len > MAX_FRAME_LEN {
             return Err(format!(
-                "declared frame length {payload_len} exceeds maximum {MAX_FRAME_LEN}"
+                "declared json length {json_len} exceeds maximum {MAX_FRAME_LEN}"
+            ));
+        }
+        if data_len > MAX_FRAME_LEN {
+            return Err(format!(
+                "declared data length {data_len} exceeds maximum {MAX_FRAME_LEN}"
             ));
         }
 
-        let mut payload = vec![0u8; payload_len];
+        let mut json = vec![0u8; json_len];
         reader
-            .read_exact(&mut payload)
-            .map_err(|e| format!("failed to read frame payload of {payload_len} bytes: {e}"))?;
-        Ok(payload)
+            .read_exact(&mut json)
+            .map_err(|e| format!("failed to read json payload of {json_len} bytes: {e}"))?;
+        let mut data = vec![0u8; data_len];
+        reader
+            .read_exact(&mut data)
+            .map_err(|e| format!("failed to read data payload of {data_len} bytes: {e}"))?;
+        Ok(Frame { json, data })
     }
 }
 
@@ -1083,10 +1119,12 @@ mod tests {
     fn truncated_frame_length_is_readable_error() {
         let mut truncated_header: &[u8] = &[0x01, 0x00];
         let err = frame::read_frame(&mut truncated_header).expect_err("truncated header");
-        assert!(err.contains("frame length header"), "{err}");
+        assert!(err.contains("frame header"), "{err}");
 
-        let mut truncated_payload: &[u8] = &[0x04, 0x00, 0x00, 0x00, 0x7B];
+        // A complete header whose JSON section is shorter than it claims: the
+        // header says one byte and the frame carries none.
+        let mut truncated_payload: &[u8] = &[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
         let err = frame::read_frame(&mut truncated_payload).expect_err("truncated payload");
-        assert!(err.contains("frame payload"), "{err}");
+        assert!(err.contains("json payload"), "{err}");
     }
 }

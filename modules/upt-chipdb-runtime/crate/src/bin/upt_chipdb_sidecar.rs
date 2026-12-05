@@ -10,47 +10,61 @@ use std::sync::{Mutex, OnceLock};
 
 use upt_chipdb::Chiplib;
 
-const FRAME_HEADER_LEN: usize = 4;
+const FRAME_HEADER_LEN: usize = 8;
 const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
 
 const INVALID_PARAMS: i32 = -32602;
 const METHOD_NOT_FOUND: i32 = -32601;
 const SIDECAR_ERROR: i32 = -32000;
 
-fn encode_frame(payload: &[u8]) -> Result<Vec<u8>, String> {
-    let len = u32::try_from(payload.len())
-        .map_err(|_| format!("payload too large to frame: {} bytes", payload.len()))?;
-    let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + len as usize);
-    frame.extend_from_slice(&len.to_le_bytes());
-    frame.extend_from_slice(payload);
+fn encode_frame(json: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    let json_len = u32::try_from(json.len())
+        .map_err(|_| format!("json payload too large to frame: {} bytes", json.len()))?;
+    let data_len = u32::try_from(data.len())
+        .map_err(|_| format!("data payload too large to frame: {} bytes", data.len()))?;
+    let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + json.len() + data.len());
+    frame.extend_from_slice(&json_len.to_le_bytes());
+    frame.extend_from_slice(&data_len.to_le_bytes());
+    frame.extend_from_slice(json);
+    frame.extend_from_slice(data);
     Ok(frame)
 }
 
-fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), String> {
-    let frame = encode_frame(payload)?;
+fn write_frame<W: Write>(writer: &mut W, json: &[u8]) -> Result<(), String> {
+    let frame = encode_frame(json, &[])?;
     writer
         .write_all(&frame)
         .map_err(|e| format!("failed to write frame: {e}"))
 }
 
-fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, String> {
+fn read_frame<R: Read>(reader: &mut R) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut header = [0u8; FRAME_HEADER_LEN];
     reader
         .read_exact(&mut header)
-        .map_err(|e| format!("failed to read 4-byte frame length header: {e}"))?;
+        .map_err(|e| format!("failed to read {FRAME_HEADER_LEN}-byte frame header: {e}"))?;
 
-    let payload_len = u32::from_le_bytes(header) as usize;
-    if payload_len > MAX_FRAME_LEN {
+    let json_len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let data_len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if json_len > MAX_FRAME_LEN {
         return Err(format!(
-            "declared frame length {payload_len} exceeds maximum {MAX_FRAME_LEN}"
+            "declared json length {json_len} exceeds maximum {MAX_FRAME_LEN}"
+        ));
+    }
+    if data_len > MAX_FRAME_LEN {
+        return Err(format!(
+            "declared data length {data_len} exceeds maximum {MAX_FRAME_LEN}"
         ));
     }
 
-    let mut payload = vec![0u8; payload_len];
+    let mut json = vec![0u8; json_len];
     reader
-        .read_exact(&mut payload)
-        .map_err(|e| format!("failed to read frame payload of {payload_len} bytes: {e}"))?;
-    Ok(payload)
+        .read_exact(&mut json)
+        .map_err(|e| format!("failed to read json payload of {json_len} bytes: {e}"))?;
+    let mut data = vec![0u8; data_len];
+    reader
+        .read_exact(&mut data)
+        .map_err(|e| format!("failed to read data payload of {data_len} bytes: {e}"))?;
+    Ok((json, data))
 }
 
 fn success_response(id: u64, result: Value) -> Value {
@@ -192,8 +206,10 @@ fn main() {
     eprintln!("[upt.chipdb] ready");
 
     loop {
-        let payload = match read_frame(&mut reader) {
-            Ok(payload) => payload,
+        // The data segment is consumed whether or not a method reads it: a
+        // frame left half-read would misalign every frame after it.
+        let (payload, _data) = match read_frame(&mut reader) {
+            Ok((payload, _data)) => (payload, _data),
             Err(e) => {
                 eprintln!("[upt.chipdb] read error: {e}");
                 break;
