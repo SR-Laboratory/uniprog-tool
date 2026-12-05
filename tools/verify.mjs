@@ -58,6 +58,9 @@ if (!['libusb', 'dll'].includes(backend)) {
 const features = []
 if (ui === 'slint') features.push('ui-slint')
 features.push(backend === 'dll' ? 'hal-dll' : 'hal-libusb')
+// The integration tests spawn the mock sidecar, whose bin target is behind
+// this feature so that a release bundle never ships it.
+features.push('mock-sidecar')
 const featureArgs = ['--features', features.join(',')]
 
 // The version files must already match version.toml. Fixing them is a

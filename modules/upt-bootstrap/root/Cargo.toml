@@ -45,5 +45,13 @@ custom-protocol = ["tauri/custom-protocol"]
 #  - hal-libusb ：强制 libusb/rusb（Windows 调试或 Linux 正常路径）
 hal-dll = ["upt-devices/hal-dll"]
 hal-libusb = ["upt-devices/hal-libusb"]
+# The mock sidecar is a test double: its bin target exists only when tests ask
+# for it, so a release bundle never has a second executable to ship.
+mock-sidecar = []
 # 编译期 UI 壳选择：默认 Tauri；启用后 main 走 Slint 骨架。
 ui-slint = ["dep:slint"]
+
+[[bin]]
+name = "sidecar_mock"
+path = "src/bin/sidecar_mock.rs"
+required-features = ["mock-sidecar"]
