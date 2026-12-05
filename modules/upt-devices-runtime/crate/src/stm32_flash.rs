@@ -1674,6 +1674,14 @@ pub struct InternalFlash<'a> {
     /// whose second bank nothing names is refused at such an address rather than
     /// driven through the first block.
     second_bank: Option<SecondBank>,
+    /// The register a part's capacity is read from, and the largest capacity its
+    /// family has.
+    ///
+    /// Carried apart from the arrangement because the whole point of it is that
+    /// a family whose erase unit is fixed still reports a capacity: the bank
+    /// boundary follows the part's own flash, and that number is not something
+    /// the fixed page size can stand in for.
+    capacity_register: Option<(u32, u32)>,
 }
 
 impl<'a> InternalFlash<'a> {
@@ -1689,6 +1697,7 @@ impl<'a> InternalFlash<'a> {
             program_width: 2,
             geometry: None,
             second_bank: None,
+            capacity_register: None,
         }
     }
 
@@ -1702,6 +1711,75 @@ impl<'a> InternalFlash<'a> {
         self.second_bank = bank;
     }
 
+    /// Tell the bank boundary where the part reports its capacity.
+    ///
+    /// The arrangement's own copy of these two numbers is only present on the
+    /// families whose erase unit depends on the part; a family whose unit is
+    /// fixed has no arrangement and still has a capacity register, and the
+    /// second bank's block is chosen by half of what that register says.
+    pub fn set_capacity_register(&mut self, size_reg: u32, max_capacity_kb: u32) {
+        self.capacity_register = Some((size_reg, max_capacity_kb));
+    }
+
+    /// The register the part's capacity is read from, when the caller named one.
+    ///
+    /// The explicit pair wins over the arrangement's: it is set by callers that
+    /// have the family's numbers whether or not the erase path uses a map.
+    fn capacity_source(&self) -> Option<(u32, u32)> {
+        self.capacity_register.or_else(|| {
+            self.geometry
+                .map(|geometry| (geometry.size_reg, geometry.max_capacity_kb))
+        })
+    }
+
+    /// Where this part's second bank begins, from the capacity the part reports.
+    ///
+    /// The description can only give half of the *family's* largest capacity.
+    /// That is the wrong boundary for any smaller part: the two blocks are
+    /// selected by where the part's own flash divides, so a 1 MiB part of a
+    /// 2 MiB family switches blocks at 512 KiB rather than at 1 MiB, and using
+    /// the description's number for it would arm the first bank's block for an
+    /// address in the second bank's flash.
+    ///
+    /// Only a part whose banks have a block each is answered from the capacity.
+    /// That is the arrangement where the wrong block erases or programs the
+    /// other bank, and the one this boundary exists for; a bank named by a
+    /// control bit is served by the first block either way, so its
+    /// description's boundary is left as it stands. A family that names no size
+    /// register has nothing to read, and the description's boundary is all the
+    /// caller can be given.
+    fn bank_start_for_operation(&mut self) -> Result<Option<u32>, SwdError> {
+        let Some(bank) = self.second_bank else {
+            return Ok(None);
+        };
+        if bank.registers.is_none() {
+            return Ok(Some(bank.starts_at));
+        }
+        let Some((size_reg, max_capacity_kb)) = self.capacity_source() else {
+            return Ok(Some(bank.starts_at));
+        };
+        if size_reg == 0 || max_capacity_kb == 0 {
+            return Ok(Some(bank.starts_at));
+        }
+        let capacity_kb = self.read_capacity(size_reg, max_capacity_kb)?;
+        let half = capacity_kb
+            .checked_mul(1024)
+            .and_then(|bytes| bytes.checked_div(2))
+            .ok_or_else(|| {
+                SwdError::new(
+                    "family",
+                    format!("a capacity of {capacity_kb} KiB has no half to place a bank at"),
+                )
+            })?;
+        let starts_at = FLASH_BASE.checked_add(half).ok_or_else(|| {
+            SwdError::new(
+                "family",
+                format!("a second bank {half} bytes above 0x{FLASH_BASE:08X} is not an address"),
+            )
+        })?;
+        Ok(Some(starts_at))
+    }
+
     /// The register block that serves a flash-internal address.
     ///
     /// The second bank of a part whose blocks are separate is driven by the same
@@ -1711,11 +1789,19 @@ impl<'a> InternalFlash<'a> {
     /// access: serving it through the first bank's registers would erase or
     /// program the first bank while the caller believed the second one was being
     /// written, and would report success for it.
-    fn registers_at(&self, address: u32) -> Result<FlashRegisters, SwdError> {
+    ///
+    /// `bank_start` is the boundary the caller resolved for this part, when it
+    /// had the capacity to resolve one. The description's own number is a
+    /// fallback for the callers that do not.
+    fn registers_at(
+        &self,
+        address: u32,
+        bank_start: Option<u32>,
+    ) -> Result<FlashRegisters, SwdError> {
         let Some(bank) = self.second_bank else {
             return Ok(self.registers);
         };
-        if address < bank.starts_at {
+        if address < bank_start.unwrap_or(bank.starts_at) {
             return Ok(self.registers);
         }
         if let Some(registers) = bank.registers {
@@ -1741,10 +1827,16 @@ impl<'a> InternalFlash<'a> {
     /// would have its first half programmed through one bank's registers and its
     /// second half, still armed on the first bank's control register, through the
     /// wrong block.
-    fn ensure_one_bank(&self, address: u32, length: usize) -> Result<(), SwdError> {
+    fn ensure_one_bank(
+        &self,
+        address: u32,
+        length: usize,
+        bank_start: Option<u32>,
+    ) -> Result<(), SwdError> {
         let Some(bank) = self.second_bank else {
             return Ok(());
         };
+        let boundary = bank_start.unwrap_or(bank.starts_at);
         let length = u32::try_from(length).map_err(|_| {
             SwdError::new(
                 "program",
@@ -1757,13 +1849,13 @@ impl<'a> InternalFlash<'a> {
                 format!("a run of {length} bytes at 0x{address:08X} does not end in an address"),
             )
         })?;
-        if address < bank.starts_at && end > bank.starts_at {
+        if address < boundary && end > boundary {
             return Err(SwdError::new(
                 "program",
                 format!(
                     "a run from 0x{address:08X} to 0x{end:08X} crosses into the part's second \
                      bank at 0x{:08X}, which is armed through its own registers",
-                    bank.starts_at
+                    boundary
                 ),
             ));
         }
@@ -2020,21 +2112,27 @@ impl<'a> InternalFlash<'a> {
 
     /// Erase the page that a flash-internal address falls in.
     pub fn erase_page(&mut self, address: u32) -> Result<(), SwdError> {
-        // Resolved before anything is read or written: a layout whose page
-        // number lives in the control register needs no address register, and
-        // one that asks for the address register has to have it. Taking the
-        // register first keeps the refusal free of bus access, including the
-        // option word an arrangement would be read from on the way in. The bank
-        // the address falls in decides which block serves it, and a part whose
-        // second bank nothing names is refused here rather than erased through
-        // the first bank's registers.
-        let registers = self.registers_at(address)?;
+        // The layout comes first because it carries the part's own bank
+        // boundary: a part smaller than its family's largest divides at half of
+        // *its* flash, not at half of the largest part's, and the block that
+        // serves the address depends on which side it falls. The capacity read
+        // that answers this is the only bus access before the refusal; nothing
+        // is written until both the block and the address register are settled.
+        let layout = self.erase_layout()?;
+        let bank_start = if layout.bank_bytes > 0 {
+            Some(FLASH_BASE + layout.bank_bytes)
+        } else {
+            // A family whose erase unit is fixed carries no map, but its parts
+            // still divide at half of their own flash: the boundary comes from
+            // the capacity register instead of from the layout.
+            self.bank_start_for_operation()?
+        };
+        let registers = self.registers_at(address, bank_start)?;
         let address_register = if registers.page_in_control || registers.erase_by_first_word {
             None
         } else {
             Some(registers.address_register()?)
         };
-        let layout = self.erase_layout()?;
         self.unlocked(registers)?;
         self.clear_flags(registers)?;
         if registers.erase_by_first_word {
@@ -2114,8 +2212,9 @@ impl<'a> InternalFlash<'a> {
 
         // The bank the run starts in decides which block serves it, and one
         // block serves the whole run: the operation is armed once.
-        let registers = self.registers_at(address)?;
-        self.ensure_one_bank(address, data.len())?;
+        let bank_start = self.bank_start_for_operation()?;
+        let registers = self.registers_at(address, bank_start)?;
+        self.ensure_one_bank(address, data.len(), bank_start)?;
 
         self.unlocked(registers)?;
         self.clear_flags(registers)?;
@@ -2210,8 +2309,9 @@ impl<'a> InternalFlash<'a> {
         // before the routine is placed: a part whose second bank nothing names
         // is refused without a bus access rather than driven through the first
         // bank's registers.
-        let registers = self.registers_at(address)?;
-        self.ensure_one_bank(address, data.len())?;
+        let bank_start = self.bank_start_for_operation()?;
+        let registers = self.registers_at(address, bank_start)?;
+        self.ensure_one_bank(address, data.len(), bank_start)?;
 
         // The routine normally sits below the initial stack pointer, which the
         // part reports in the first word of its flash: the stack grows down from
@@ -4638,8 +4738,10 @@ mod second_bank_tests {
             .second_bank()
             .expect("the family describes its second bank")
             .expect("the part presents two banks");
-        // Bank 0 is a fixed half of the 1024 KiB family, so its successor starts
-        // at 0x08080000 whatever the part reports (``).
+        // This is the boundary the *description* gives: half of the 1024 KiB
+        // family. The erase path prefers the part's own half when the part can
+        // report a capacity, so this number is the fallback rather than the rule
+        // (see `a_part_below_the_family_maximum_switches_blocks_at_its_own_half`).
         assert_eq!(bank.starts_at, 0x0808_0000);
         assert!(!bank.named_by_control_bit, "the bank is named by its block");
         let second = bank.registers.expect("the second block is described");
@@ -4805,6 +4907,72 @@ mod second_bank_tests {
         let error = outcome.expect_err("the run ends in the other bank");
         assert!(error.detail.contains("crosses"), "{error}");
         assert!(writes.is_empty(), "no write reached the part: {writes:X?}");
+    }
+
+    /// The description's boundary is half of the family's *largest* part. A part
+    /// below that maximum divides at half of its own flash, so the block that
+    /// serves its second bank has to come from the capacity it reports.
+    ///
+    /// The family reaches 1024 KiB; this part reports 768, which puts its second
+    /// bank at 0x0806_0000. Erasing 0x0807_0000 is therefore in the second bank,
+    /// and must be armed on the second block — the number the description alone
+    /// would give (0x0808_0000) calls that address first-bank flash.
+    #[test]
+    fn a_part_below_the_family_maximum_switches_blocks_at_its_own_half() {
+        let family = xl_family();
+        let bank = family.second_bank().expect("described").expect("two banks");
+        let first = family.registers();
+        let second = bank.registers.expect("a block of its own");
+
+        let port = locked_port();
+        port.set_word(0x1FFF_F7E0, 768);
+        let (outcome, writes) = port.run_with_bank(first, Some(bank), 2048, |flash| {
+            // The F1 XL family's erase unit is fixed, so it carries no map; the
+            // capacity register is what its bank boundary is read from.
+            flash.set_capacity_register(0x1FFF_F7E0, 1024);
+            flash.erase_page(0x0807_0000)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+
+        assert!(
+            writes.contains(&(second.address.expect("the F1 block"), 0x0807_0000)),
+            "the second block's address register takes the page: {writes:X?}"
+        );
+        assert!(
+            writes
+                .iter()
+                .all(|(at, _)| *at != first.key && *at != first.control),
+            "the first bank's block took nothing: {writes:X?}"
+        );
+    }
+
+    /// The same part at the family's largest capacity: the part's half and the
+    /// description's half are the same number, so the boundary change must not
+    /// move a single access.
+    #[test]
+    fn a_part_at_the_family_maximum_switches_blocks_where_it_always_did() {
+        let family = xl_family();
+        let bank = family.second_bank().expect("described").expect("two banks");
+        let first = family.registers();
+        let second = bank.registers.expect("a block of its own");
+
+        let port = locked_port();
+        port.set_word(0x1FFF_F7E0, 1024);
+        let (outcome, writes) = port.run_with_bank(first, Some(bank), 2048, |flash| {
+            flash.set_capacity_register(0x1FFF_F7E0, 1024);
+            flash.erase_page(0x0808_0000)
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert!(
+            writes.contains(&(second.address.expect("the F1 block"), 0x0808_0000)),
+            "{writes:X?}"
+        );
+        assert!(
+            writes
+                .iter()
+                .all(|(at, _)| *at != first.key && *at != first.control),
+            "{writes:X?}"
+        );
     }
 }
 

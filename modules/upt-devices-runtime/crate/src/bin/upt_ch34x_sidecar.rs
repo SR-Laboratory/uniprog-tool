@@ -1035,6 +1035,13 @@ fn handle_swd_erase_internal(
 
     let mut port = ProgrammerPort { adapter, shape };
     let mut flash = upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
+    // The bank boundary is half of the capacity the part reports, and a family
+    // whose erase unit is fixed still reports one. The pair travels on its own
+    // because the arrangement only exists for the families whose unit depends
+    // on the part.
+    if let Some(family) = family {
+        flash.set_capacity_register(family.size_reg, family.max_capacity_kb);
+    }
     // The part's own arrangement decides the erase unit and where the second
     // bank's numbering restarts, and on a family whose sectors step it decides
     // the size of every one of them. The erase reads the part's capacity from
@@ -1117,6 +1124,23 @@ fn handle_swd_program_internal(
         let mut flash =
             upt_devices::stm32_flash::InternalFlash::new(&mut port, registers, page_size);
         flash.set_program_width(program_width);
+        // Programming needs the same boundary the erase does: the block that
+        // serves a run is chosen by half of the part's own capacity.
+        if let Some(family) = family {
+            flash.set_capacity_register(family.size_reg, family.max_capacity_kb);
+        }
+        // The arrangement carries the part's capacity, which is what places the
+        // second bank's block. Programming needs it for the same reason the
+        // erase does: a run inside a smaller part's second bank would otherwise
+        // be armed on the first bank's block and land in the wrong half.
+        let geometry = match family {
+            Some(family) => match family.erase_geometry() {
+                Ok(geometry) => geometry,
+                Err(error) => return error_response(id, INVALID_PARAMS, error.to_string()),
+            },
+            None => None,
+        };
+        flash.set_erase_geometry(geometry);
         // Same rule as the erase: a part with a second bank is driven through
         // that bank's own block, and a part whose second bank nothing names is
         // refused at an address inside it.
