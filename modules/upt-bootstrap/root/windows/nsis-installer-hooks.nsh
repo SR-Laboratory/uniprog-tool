@@ -9,6 +9,10 @@
 
 !macro NSIS_HOOK_PREINSTALL
   RMDir /r "$INSTDIR\plugins"
+  ; An install from before the mock was kept out of the bundle left this test
+  ; double in the application directory; the new install list no longer names
+  ; it, so it has to be taken away explicitly.
+  Delete "$INSTDIR\sidecar_mock.exe"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
