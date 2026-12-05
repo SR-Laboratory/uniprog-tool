@@ -275,6 +275,12 @@ impl SidecarDevice {
 pub struct SidecarClient {
     transport: Box<dyn SidecarTransport>,
     next_id: u64,
+    /// The device each open session belongs to.
+    ///
+    /// The sidecar owns the session table; this client only holds a handle. The
+    /// mapping is what lets a handle that the sidecar no longer knows be opened
+    /// again without asking the caller to track device ids as well.
+    sessions: std::collections::HashMap<String, String>,
 }
 
 impl SidecarClient {
@@ -282,6 +288,7 @@ impl SidecarClient {
         Self {
             transport,
             next_id: 1,
+            sessions: std::collections::HashMap::new(),
         }
     }
 
@@ -327,16 +334,20 @@ impl SidecarClient {
     /// Open a session for `device_id` and return the session id.
     pub fn open(&mut self, device_id: &str) -> Result<String, String> {
         let result = self.request("open", json!({ "device_id": device_id }))?;
-        result
+        let session_id = result
             .get("session_id")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .ok_or_else(|| "open response missing session_id".to_string())
+            .ok_or_else(|| "open response missing session_id".to_string())?;
+        self.sessions
+            .insert(session_id.clone(), device_id.to_string());
+        Ok(session_id)
     }
 
     /// Close a session.
     pub fn close(&mut self, session_id: &str) -> Result<(), String> {
         let _ = self.request("close", json!({ "session_id": session_id }))?;
+        self.sessions.remove(session_id);
         Ok(())
     }
 
@@ -668,9 +679,40 @@ impl SidecarClient {
         self.request_with_data_and_events(method, params, &[], events)
     }
 
-    /// Send one request whose JSON carries a data segment, and read until its
-    /// own answer arrives.
+    /// Send one request, and open the session again once if the sidecar says it
+    /// no longer knows the handle.
+    ///
+    /// The session table lives in the sidecar; this client holds a handle. A
+    /// handle the sidecar dropped — after a shutdown, a restart, or a session it
+    /// closed on its own — is not a dead end: it is reopened and the request is
+    /// sent once more, which is what keeps a stale cache from turning into a
+    /// connection that can never work again.
     fn request_with_data_and_events(
+        &mut self,
+        method: &str,
+        params: Value,
+        data: &[u8],
+        events: &mut dyn FnMut(&Value),
+    ) -> Result<Value, String> {
+        match self.request_once(method, params.clone(), data, events) {
+            Err(error) if error.starts_with("not_open") => {
+                let device_id = params
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .and_then(|session| self.sessions.get(session))
+                    .cloned();
+                let Some(device_id) = device_id else {
+                    return Err(error);
+                };
+                self.open(&device_id)?;
+                self.request_once(method, params, data, events)
+            }
+            other => other,
+        }
+    }
+
+    /// One request and its answer, with no recovery of its own.
+    fn request_once(
         &mut self,
         method: &str,
         params: Value,
@@ -1423,5 +1465,39 @@ mod tests {
         );
         assert_eq!(seen[0].get("done").and_then(Value::as_u64), Some(1024));
         thread.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_lost_session_is_opened_again_and_the_request_retried_once() {
+        let PairedTransport { client, mut server } = PairedTransport::new();
+        let thread = thread::spawn(move || {
+            let mut ids = Vec::new();
+            for round in 0..4 {
+                let request: Value =
+                    serde_json::from_slice(&server.recv().expect("request")).expect("json");
+                let id = request.get("id").and_then(Value::as_u64).expect("id");
+                ids.push(id);
+                let answer = match round {
+                    0 | 2 => format!(r#"{{"id":{id},"result":{{"session_id":"dev-1"}}}}"#),
+                    1 => format!(
+                        r#"{{"id":{id},"error":{{"code":"not_open","retryable":true,"detail":"gone"}}}}"#
+                    ),
+                    _ => format!(r#"{{"id":{id},"result":{{"value":7}}}}"#),
+                };
+                server.send(answer.as_bytes()).expect("answer");
+            }
+            ids
+        });
+
+        let mut client = SidecarClient::new(Box::new(client));
+        let session = client.open("dev-1").expect("open");
+        assert_eq!(session, "dev-1");
+        let result = client
+            .execute("dev-1", &json!({ "op": "probe_value" }))
+            .expect("the retry answers");
+        assert_eq!(result.get("value").and_then(Value::as_u64), Some(7));
+
+        let ids = thread.join().expect("server thread");
+        assert_eq!(ids, vec![1, 2, 3, 4], "open, failed execute, open, retry");
     }
 }

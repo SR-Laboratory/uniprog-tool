@@ -370,12 +370,7 @@ fn probe_devices() -> Vec<Value> {
     devices
 }
 
-fn handle_open(
-    id: u64,
-    params: &Value,
-    session: &mut Option<Session>,
-    next_session_id: &mut u64,
-) -> Value {
+fn handle_open(id: u64, params: &Value, session: &mut Option<Session>) -> Value {
     let device_id = params
         .get("device_id")
         .and_then(Value::as_str)
@@ -397,8 +392,11 @@ fn handle_open(
         };
         return match Ch347Swd::open_index(index) {
             Ok(adapter) => {
-                let sid = format!("swd-session-{next_session_id}");
-                *next_session_id += 1;
+                // The handle names the device, not an allocation: a client that
+                // reopens the same device gets the same handle back, so a
+                // session it lost can be recovered without every caller being
+                // told a new id.
+                let sid = format!("swd:{device_id}");
                 *session = Some(Session {
                     id: sid.clone(),
                     backend: SessionBackend::Swd {
@@ -424,8 +422,7 @@ fn handle_open(
     let settings = settings_for(&parsed);
     match Ch34xDevice::open_with_mode(&settings, DeviceMode::Spi) {
         Ok(device) => {
-            let sid = format!("ch34x-session-{next_session_id}");
-            *next_session_id += 1;
+            let sid = format!("ch34x:{device_id}");
             *session = Some(Session {
                 id: sid.clone(),
                 backend: SessionBackend::Programmer(device),
@@ -1393,8 +1390,6 @@ fn main() {
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
     let mut session: Option<Session> = None;
-    let mut next_session_id: u64 = 1;
-
     eprintln!("[upt_ch34x_sidecar] ready");
 
     loop {
@@ -1477,7 +1472,7 @@ fn main() {
                 );
                 success_response(id, json!({ "devices": devices }))
             }
-            "open" => handle_open(id, &params, &mut session, &mut next_session_id),
+            "open" => handle_open(id, &params, &mut session),
             "close" => {
                 let sid = params
                     .get("session_id")
