@@ -16,9 +16,12 @@ use upt_proto::{protocols, sfdp};
 pub struct ChipDetectResult {
     pub text: String,
     pub info: Option<ChipDetectInfo>,
+    /// Every part the library files under the same identifier, so a caller can
+    /// ask which one is on the bench instead of taking the first.
+    pub candidates: Vec<ChipDetectInfo>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ChipDetectInfo {
     pub id: String,
     pub vendor: String,
@@ -648,9 +651,15 @@ pub fn detect_chip(state: &mut AppState) -> Result<ChipDetectResult, String> {
                 state.connected_device.as_deref().unwrap_or("未知")
             );
             let detected = info.clone();
+            let candidates = lib
+                .find_all_by_id(&matched_id)
+                .iter()
+                .map(chip_info_to_detect)
+                .collect();
             let result = ChipDetectResult {
                 text,
                 info: Some(chip_info_to_detect(&info)),
+                candidates,
             };
             state.detected = Some(detected);
             Ok(result)
@@ -687,9 +696,11 @@ pub fn detect_chip(state: &mut AppState) -> Result<ChipDetectResult, String> {
                     state.connected_device.as_deref().unwrap_or("未知")
                 );
                 let detected = info.clone();
+                let candidates = vec![chip_info_to_detect(&info)];
                 let result = ChipDetectResult {
                     text,
                     info: Some(chip_info_to_detect(&info)),
+                    candidates,
                 };
                 state.detected = Some(detected);
                 return Ok(result);
@@ -709,6 +720,7 @@ pub fn detect_chip(state: &mut AppState) -> Result<ChipDetectResult, String> {
             Ok(ChipDetectResult {
                 text: format!("❌ 未在芯片库中找到 ID（原始: {}）", raw),
                 info: None,
+                candidates: Vec::new(),
             })
         }
     }

@@ -213,19 +213,23 @@ async fn detect_chip(
             let mut router = router_state.lock().map_err(|e| e.to_string())?;
             swd_identify(state.inner(), &mut router)?
         };
-        let info = if identified.matched {
+        let (info, candidates) = if identified.matched {
             let s = state.lock().map_err(|e| e.to_string())?;
             let lib = get_lib(&s)?;
-            identified.models.first().and_then(|choice| {
-                lib.find_by_model("SWD", &choice.vendor, &choice.model)
-                    .map(|found| chip_info_to_detect(&found))
-            })
+            let candidates: Vec<_> = identified
+                .models
+                .iter()
+                .filter_map(|choice| lib.find_by_model("SWD", &choice.vendor, &choice.model))
+                .map(|found| chip_info_to_detect(&found))
+                .collect();
+            (candidates.first().cloned(), candidates)
         } else {
-            None
+            (None, Vec::new())
         };
         return Ok(ChipDetectResult {
             text: identified.text,
             info,
+            candidates,
         });
     }
 
@@ -250,9 +254,15 @@ async fn detect_chip(
             selection.adapter, selection.device_id
         ));
 
-        if let Some(info) = get_lib(&s)?.find_by_id(&id_str) {
+        let lib = get_lib(&s)?;
+        if let Some(info) = lib.find_by_id(&id_str) {
             let detect_info = chip_info_to_detect(&info);
             let detected = info.clone();
+            let candidates = lib
+                .find_all_by_id(&id_str)
+                .iter()
+                .map(chip_info_to_detect)
+                .collect();
             let text = format!(
                 "✅ 芯片匹配成功！\n厂商: {}\n型号: {}\n容量: {}\n页大小: {} 字节\n协议: {}\n器件 ID: {}\n（设备: Sidecar {}/{}）",
                 info.vendor,
@@ -272,6 +282,7 @@ async fn detect_chip(
             return Ok(ChipDetectResult {
                 text,
                 info: Some(detect_info),
+                candidates,
             });
         }
 
@@ -279,6 +290,7 @@ async fn detect_chip(
         return Ok(ChipDetectResult {
             text: format!("❌ Sidecar 芯片 ID {} 未在芯片库中找到", id_str),
             info: None,
+            candidates: Vec::new(),
         });
     }
 

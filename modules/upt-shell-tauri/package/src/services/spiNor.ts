@@ -86,6 +86,7 @@ export function useSpiNor() {
       })) as {
         text: string
         info: DetectedChipInfo | null
+        candidates?: DetectedChipInfo[]
       }
       store.detectStatus = 'success'
       store.addLog(result.text, 'success')
@@ -115,6 +116,34 @@ export function useSpiNor() {
           }
         } catch {
           store.swdTarget = null
+        }
+      }
+      // Any other protocol can file several parts under one identifier too
+      // (SPI NOR parts sharing a JEDEC id, for one); ask which one is on the
+      // bench instead of driving the erase with the first entry's page size.
+      if (result.info && result.info.protocol !== 'SWD') {
+        const seen = new Set<string>()
+        const candidates = (result.candidates ?? [])
+          .filter((candidate) => candidate.protocol === result.info?.protocol)
+          .filter((candidate) => {
+            const key = `${candidate.vendor}/${candidate.model}`
+            if (seen.has(key)) return false
+            seen.add(key)
+            return true
+          })
+          .map((candidate) => ({
+            vendor: candidate.vendor,
+            model: candidate.model,
+            size: candidate.size,
+            page: candidate.page,
+          }))
+        if (candidates.length > 1) {
+          chosen = await store.askSwdModel(candidates)
+          if (chosen) {
+            store.addLog(`已选择型号 ${chosen.model}（${candidates.length} 个候选）`, 'info')
+          } else {
+            store.addLog(`沿用自动识别结果（${candidates.length} 个候选未区分）`, 'warn')
+          }
         }
       }
       if (result.info) {
