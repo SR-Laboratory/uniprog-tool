@@ -1398,3 +1398,82 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part below its family's largest capacity divides at half of its own
+    /// flash. The family record only knows the largest part, so a boundary taken
+    /// from the record would arm the first bank's block for an address that the
+    /// part keeps in its second bank.
+    ///
+    /// The family reaches 1024 KiB; this part reports 768, which puts its second
+    /// bank at 384 KiB. Erasing 448 KiB is therefore second-bank flash.
+    #[test]
+    fn a_part_below_its_family_maximum_erases_through_the_second_block() {
+        let family = FlashFamily::from_numbers(
+            Some(0),
+            Some(0x4002_2000),
+            Some(2),
+            Some(0x0000_0001),
+            Some(0x0000_0014),
+            Some(0x0000_0002),
+        )
+        .expect("the F1 block")
+        .with_banks(FamilyBanks {
+            page_single: 2048,
+            page_dual: 2048,
+            banks: 2,
+            regs_base_dual_offset: 0x40,
+            size_reg: 0x1FFF_F7E0,
+            max_capacity_kb: 1024,
+            option: None,
+            bank_select: 0,
+            sector_uniform: true,
+        })
+        .expect("the entry is complete");
+        let description = Description {
+            family,
+            page: 2048,
+            capacity_kb: 768,
+            capacity_from: "the part",
+        };
+        let registers = description.family.registers();
+        let second = description
+            .family
+            .second_bank()
+            .expect("the boundary is a number")
+            .expect("two banks");
+        let second_registers = second.registers.expect("a block of its own");
+        let first_address = registers
+            .address
+            .expect("the F1 block has an address register");
+        let second_address = second_registers
+            .address
+            .expect("the second block has one too");
+
+        let mut part = part(&description);
+        let page = FLASH_BASE + 448 * 1024;
+        {
+            let mut flash = InternalFlash::new(&mut part, registers, description.page as usize);
+            flash.set_capacity_register(description.family.size_reg, 1024);
+            flash.set_second_bank(Some(second));
+            let outcome = flash.erase_page(page);
+            assert!(outcome.is_ok(), "{outcome:?}");
+        }
+
+        assert!(
+            part.writes
+                .iter()
+                .any(|(at, value)| *at == second_address && *value == page),
+            "the second block's address register takes {page:08X}: {:08X?}",
+            part.writes
+        );
+        assert!(
+            part.writes.iter().all(|(at, _)| *at != first_address),
+            "the first block took nothing: {:08X?}",
+            part.writes
+        );
+    }
+}
