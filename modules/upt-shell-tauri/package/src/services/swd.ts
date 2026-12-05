@@ -62,23 +62,6 @@ export async function swdDetectChip(): Promise<SwdIdentifyResult> {
   return call<SwdIdentifyResult>('swd_detect_chip')
 }
 
-/// Read a block of target memory using the shape identification settled on.
-export async function swdReadMemory(
-  shape: SwdShape,
-  address: number,
-  length: number,
-): Promise<Uint8Array> {
-  const bytes = await call<number[]>('swd_read_memory', {
-    address,
-    length,
-    addressSpace: shape.addressSpace,
-    apNumber: shape.apNumber,
-    wake: shape.wake,
-    clearErrors: false,
-  })
-  return Uint8Array.from(bytes)
-}
-
 /// The port shape and family fields every flash operation carries.
 function shapeArgs(shape: SwdShape, pageSize: number) {
   return {
@@ -146,15 +129,4 @@ export async function swdFlashVerify(
     path,
     ...shapeArgs(shape, pageSize),
   })
-}
-
-/// Ask the user for a file.
-export async function pickFile(): Promise<string | null> {
-  return call<string | null>('open_file_dialog')
-}
-
-/// Format a device id the way the chip library stores it: hex without padding,
-/// upper case.
-export function formatDeviceId(id: number): string {
-  return id.toString(16).toUpperCase()
 }

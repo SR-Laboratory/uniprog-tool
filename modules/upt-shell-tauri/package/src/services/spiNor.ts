@@ -1121,31 +1121,6 @@ export function useSpiNor() {
     }
   }
 
-  function saveFile(format: 'bin' | 'hex') {
-    if (!store.hexData || store.hexData.length === 0) {
-      store.addLog('HexViewer 中没有数据，无法保存', 'warn')
-      return
-    }
-
-    let blob: Blob
-    const stem = stemForSave()
-
-    if (format === 'bin') {
-      blob = new Blob([store.hexData], { type: 'application/octet-stream' })
-    } else {
-      blob = new Blob([buildIntelHex(store.hexData)], { type: 'text/plain' })
-    }
-
-    const filename = `${stem}.${format}`
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    a.click()
-    URL.revokeObjectURL(url)
-    store.addLog(`已保存: ${filename}`, 'success')
-  }
-
   // ── 自动操作 ────────────────────────────────────────────────────────────────
   type AutoStepKey = 'read' | 'erase' | 'blankCheck' | 'write' | 'verify'
 
@@ -1244,7 +1219,6 @@ export function useSpiNor() {
     verifyChip,
     runAuto,
     selectedAutoSteps,
-    saveFile,
     saveFileNative,
   }
 }

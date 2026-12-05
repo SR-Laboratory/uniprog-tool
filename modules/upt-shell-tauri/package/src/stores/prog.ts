@@ -641,20 +641,6 @@ export const useProgStore = defineStore('prog', () => {
     }
   }
 
-  // 加载文件（浏览器 <input> 兜底）
-  async function loadFile(file: File) {
-    try {
-      const buffer = await file.arrayBuffer()
-      const data = new Uint8Array(buffer)
-      hexData.value = data
-      filePath.value = file.name
-      fileSize.value = file.size
-      addLog(`已加载文件: ${file.name} (${formatBytes(file.size)})`, 'success')
-    } catch (e: unknown) {
-      addLog(`文件加载失败: ${String(e)}`, 'error')
-    }
-  }
-
   // 原生文件对话框打开文件（Windows IFileDialog + 固件格式解析）
   async function openFileViaDialog() {
     try {
@@ -760,7 +746,6 @@ export const useProgStore = defineStore('prog', () => {
     startProgrammerPolling,
     stopProgrammerPolling,
     setupProgrammerDetection,
-    loadFile,
     openFileViaDialog,
     convertLib,
   }
