@@ -1440,6 +1440,22 @@ struct Session {
     backend: SessionBackend,
 }
 
+/// Translate a flat operation name into the table's own spelling.
+///
+/// The dotted name is what a Pulsar caller writes; the table keeps the names
+/// the protocol used before it was flattened, so the translation lives in one
+/// place and both spellings reach the same handler.
+fn flat_operation(name: &str, params: &Value) -> Value {
+    let operation = match name {
+        "swd.program" => "swd_program_internal".to_string(),
+        "swd.erase" => "swd_erase_internal".to_string(),
+        other => other.replace('.', "_"),
+    };
+    let mut op = params.clone();
+    op["op"] = Value::String(operation);
+    op
+}
+
 /// The one table of operations an open session can run.
 ///
 /// Adding an operation is a change here and nowhere else: the request envelope
@@ -1574,7 +1590,8 @@ fn main() {
                                 "pins": ["CS0", "SCK", "MOSI", "MISO"],
                                 "max_frame": 4092,
                                 "max_freq_khz": 60_000
-                            }
+                            },
+                            "flat_operations": true
                         }
                     }),
                 )
@@ -1622,6 +1639,30 @@ fn main() {
                         )
                     }
                     _ => not_open(id, "execute"),
+                }
+            }
+            // Pulsar names an operation flat — `swd.program` with its parameters
+            // at the top level — so a caller does not wrap one request inside
+            // another. The name resolves to the same table `execute` uses.
+            other if other.contains('.') => {
+                let sid = params
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match session.as_mut() {
+                    Some(current) if current.id == sid => {
+                        let op = flat_operation(other, &params);
+                        dispatch_operation(
+                            id,
+                            &op,
+                            sid,
+                            &mut current.backend,
+                            &data,
+                            &mut answer_data,
+                            &mut writer,
+                        )
+                    }
+                    _ => not_open(id, other),
                 }
             }
             _ => error_response(id, METHOD_NOT_FOUND, format!("method not found: {method}")),
@@ -1734,6 +1775,32 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 mod tests {
     use super::*;
     use upt_devices::stm32_flash::FamilyControl;
+
+    #[test]
+    fn a_flat_name_resolves_to_the_tables_spelling() {
+        let params = json!({ "session_id": "s", "address": 0x0800_0000 });
+        assert_eq!(
+            flat_operation("swd.program", &params).get("op"),
+            Some(&Value::String("swd_program_internal".into()))
+        );
+        assert_eq!(
+            flat_operation("swd.erase", &params).get("op"),
+            Some(&Value::String("swd_erase_internal".into()))
+        );
+        assert_eq!(
+            flat_operation("swd.identify", &params).get("op"),
+            Some(&Value::String("swd_identify".into()))
+        );
+        assert_eq!(
+            flat_operation("spi.transact", &params).get("op"),
+            Some(&Value::String("spi_transact".into()))
+        );
+        // The parameters travel with the name; only the spelling changes.
+        assert_eq!(
+            flat_operation("swd.identify", &params).get("address"),
+            Some(&json!(0x0800_0000))
+        );
+    }
 
     #[test]
     fn frame_encode_decode_roundtrip() {
