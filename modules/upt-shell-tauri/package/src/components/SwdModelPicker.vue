@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useProgStore } from '@/stores/prog'
 import { t } from '@/i18n'
 import type { SwdModelChoice } from '@/services/swd'
@@ -8,6 +8,26 @@ const store = useProgStore()
 
 /// The candidates, or nothing when no question is open.
 const models = computed<SwdModelChoice[]>(() => store.swdModelPrompt ?? [])
+
+const query = ref('')
+
+watch(
+  () => store.swdModelPrompt,
+  (prompt) => {
+    if (prompt) query.value = ''
+  },
+)
+
+/// Case-insensitive substring over model and vendor, so a part number typed in
+/// any case narrows the list.
+const filtered = computed(() => {
+  const want = query.value.trim().toLowerCase()
+  if (!want) return models.value
+  return models.value.filter(
+    (choice) =>
+      choice.model.toLowerCase().includes(want) || choice.vendor.toLowerCase().includes(want),
+  )
+})
 
 function formatSize(bytes: number): string {
   if (!bytes) return '—'
@@ -32,8 +52,15 @@ function keepAutomatic() {
       <p class="swd-pick-hint">
         {{ t('swdPick.hint') }}<span class="swd-pick-count">{{ models.length }}</span>
       </p>
+      <input
+        v-model="query"
+        class="swd-pick-search"
+        type="search"
+        autofocus
+        :placeholder="t('swdPick.search')"
+      />
       <ul class="swd-pick-list">
-        <li v-for="choice in models" :key="`${choice.vendor}/${choice.model}`">
+        <li v-for="choice in filtered" :key="`${choice.vendor}/${choice.model}`">
           <button class="swd-pick-row" @click="pick(choice)">
             <span class="swd-pick-model">{{ choice.model }}</span>
             <span class="swd-pick-meta">
@@ -42,6 +69,7 @@ function keepAutomatic() {
             </span>
           </button>
         </li>
+        <li v-if="filtered.length === 0" class="swd-pick-empty">{{ t('swdPick.empty') }}</li>
       </ul>
       <div class="swd-pick-actions">
         <button class="btn btn-ghost" @click="keepAutomatic">
@@ -77,6 +105,24 @@ function keepAutomatic() {
 .swd-pick-count {
   margin-left: 4px;
   font-weight: 600;
+}
+
+.swd-pick-search {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+.swd-pick-empty {
+  padding: 10px;
+  font-size: 12px;
+  opacity: 0.6;
+  text-align: center;
 }
 
 .swd-pick-list {

@@ -5,6 +5,7 @@ import { useSettingsStore, VCC_LEVELS_MV } from '@/stores/settings'
 import { useSpiNor } from '@/services/spiNor'
 import { t } from '@/i18n'
 import UiSelect, { type UiOption } from '@/components/UiSelect.vue'
+import ModelPickerDialog from '@/components/ModelPickerDialog.vue'
 
 const store = useProgStore()
 const settings = useSettingsStore()
@@ -99,6 +100,19 @@ const chipVendorOptions = computed<UiOption[]>(() =>
 const chipModelOptions = computed<UiOption[]>(() =>
   store.chipModels.map((v) => ({ value: v, label: v })),
 )
+
+const showModelPicker = ref(false)
+
+function openModelPicker() {
+  if (!store.selectedType || !store.selectedVendor) return
+  showModelPicker.value = true
+}
+
+function chooseModel(model: string) {
+  store.selectedModel = model
+  showModelPicker.value = false
+  void store.onModelChanged()
+}
 
 // SPI NAND 设置选项
 const nandBadBlockOptions = computed<UiOption[]>(() => [
@@ -464,8 +478,8 @@ onMounted(async () => {
         <button
           class="btn btn-secondary"
           style="flex: 1"
-          :disabled="!store.canSearch"
-          @click="store.onModelChanged()"
+          :disabled="!store.selectedType || !store.selectedVendor"
+          @click="openModelPicker"
         >
           {{ t('action.search') }}
         </button>
@@ -525,6 +539,15 @@ onMounted(async () => {
         </div>
       </div>
     </section>
+
+    <ModelPickerDialog
+      :open="showModelPicker"
+      :title="t('modelPick.title')"
+      :hint="t('modelPick.hint')"
+      :models="store.chipModels"
+      @select="chooseModel"
+      @close="showModelPicker = false"
+    />
 
     <div v-if="store.selectedType === 'SPI_NAND'" class="divider" />
 

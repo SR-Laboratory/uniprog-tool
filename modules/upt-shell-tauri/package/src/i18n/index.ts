@@ -51,6 +51,12 @@ const zh: MessageRecord = {
   'swdPick.hint': '这个器件 ID 对应多个型号，器件本身无法区分。请选择你手上这一颗：',
   'swdPick.page': '页',
   'swdPick.keepAutomatic': '沿用自动识别',
+  'swdPick.search': '搜索型号或厂商…',
+  'swdPick.empty': '没有匹配的型号',
+  'modelPick.title': '查找芯片',
+  'modelPick.hint': '当前协议与厂商下的全部型号',
+  'modelPick.search': '搜索型号…',
+  'modelPick.empty': '没有匹配的型号',
 
   // Sections
   'section.programmer': '编程器',
@@ -329,6 +335,12 @@ const en: MessageRecord = {
     'This device id answers for several parts and the part itself cannot tell them apart. Choose the one you have:',
   'swdPick.page': 'page',
   'swdPick.keepAutomatic': 'Keep the automatic pick',
+  'swdPick.search': 'Search model or vendor…',
+  'swdPick.empty': 'No matching model',
+  'modelPick.title': 'Find a chip',
+  'modelPick.hint': 'Every model under the chosen protocol and vendor',
+  'modelPick.search': 'Search models…',
+  'modelPick.empty': 'No matching model',
 
   // Sections
   'section.programmer': 'Programmer',
