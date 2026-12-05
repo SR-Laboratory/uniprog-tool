@@ -23,7 +23,10 @@ const spiNor = useSpiNor()
 
 // Toolbar icons supplied by the project owner.
 
-// All four operation icons are Font Awesome Free 7.3.1 (CC BY 4.0).
+// The filled operation icons (read, write, erase, verify, blank check, auto,
+// stop) are Font Awesome Free 7.3.1, CC BY 4.0, copied as path data from the
+// free set. The 24x24 stroke icons came with the project; where they came from
+// is not recorded.
 
 const showEraseConfirm = ref(false)
 // Writing erases the span it covers first, so it carries the same warning.
