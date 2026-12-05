@@ -169,6 +169,33 @@ impl HalRouter {
             .collect()
     }
 
+    /// Ask every adapter to list its devices again.
+    ///
+    /// The list is taken once at startup, so a programmer plugged in afterwards
+    /// would stay invisible for the rest of the run. A probe only enumerates:
+    /// it opens no device and changes nothing on the bus.
+    pub fn rescan(&mut self) {
+        for adapter in &mut self.adapters {
+            match adapter.client.probe() {
+                Ok(devices) => adapter.devices = devices,
+                Err(error) => {
+                    eprintln!("[hal_router] probe '{}' failed: {error}", adapter.name)
+                }
+            }
+        }
+    }
+
+    /// Rescan when some adapter is showing no devices at all.
+    pub fn rescan_if_empty(&mut self) {
+        if self
+            .adapters
+            .iter()
+            .any(|adapter| adapter.devices.is_empty())
+        {
+            self.rescan();
+        }
+    }
+
     /// Open a session on an adapter device.
     ///
     /// If a session for the same adapter and device is already open it is

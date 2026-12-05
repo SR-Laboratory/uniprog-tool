@@ -918,7 +918,10 @@ fn plugin_disable(state: State<'_, Mutex<PluginManager>>, name: String) -> Resul
 fn sidecar_adapters(
     state: State<'_, Mutex<HalRouter>>,
 ) -> Result<Vec<SidecarAdapterEntry>, String> {
-    let router = state.lock().map_err(|e| e.to_string())?;
+    let mut router = state.lock().map_err(|e| e.to_string())?;
+    // The list is from startup; refresh it when a programmer was plugged in
+    // after the application started.
+    router.rescan_if_empty();
     let probe_result = SidecarProbeResult {
         adapters: router
             .adapters
@@ -1547,16 +1550,27 @@ fn ensure_debug_selection(
 
     // Nothing selected: take the first device that reports itself as one the
     // debug transport can drive.
-    let found = router
-        .adapters
-        .iter()
-        .flat_map(|adapter| {
-            adapter
-                .devices
-                .iter()
-                .map(move |device| (adapter.name.clone(), device.clone()))
-        })
-        .find(|(_, device)| device.supports_swd());
+    let find_swd = |router: &HalRouter| {
+        router
+            .adapters
+            .iter()
+            .flat_map(|adapter| {
+                adapter
+                    .devices
+                    .iter()
+                    .map(move |device| (adapter.name.clone(), device.clone()))
+            })
+            .find(|(_, device)| device.supports_swd())
+    };
+
+    let mut found = find_swd(router);
+    if found.is_none() {
+        // The device list was taken at startup. A programmer connected after
+        // that is not in it, and without a fresh probe detection would keep
+        // saying the adapter is missing until the application restarts.
+        router.rescan();
+        found = find_swd(router);
+    }
 
     let Some((adapter, device)) = found else {
         return Err("未找到调试适配器：请确认 CH347F 已连接，且适配器插件已加载".to_string());
@@ -2105,7 +2119,12 @@ impl Drop for CancelGuard<'_> {
 /// A sidecar error code, when the message starts with one.
 fn sidecar_code(message: &str) -> Option<&str> {
     let (code, _) = message.split_once(':')?;
-    if code.is_empty() || code.contains(' ') || code.len() > 32 {
+    // A code is a lower-case identifier; a Windows path such as `D:\x` must not
+    // be read as one, which its upper-case drive letter already rules out.
+    let looks_like_code = code
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if code.is_empty() || code.len() > 32 || !looks_like_code {
         return None;
     }
     Some(code)
