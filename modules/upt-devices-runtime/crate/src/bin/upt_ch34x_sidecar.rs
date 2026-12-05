@@ -1473,6 +1473,14 @@ fn flat_operation(name: &str, params: &Value) -> Value {
     op
 }
 
+/// Whether a method's request carries its bytes in the frame's data segment.
+///
+/// The nested spelling and the flat one name the same operation, so both must
+/// be allowed to arrive with an image beside the JSON.
+fn method_takes_data(method: &str) -> bool {
+    matches!(method, "swd_program_internal" | "swd.program")
+}
+
 /// The one table of operations an open session can run.
 ///
 /// Adding an operation is a change here and nowhere else: the request envelope
@@ -1594,7 +1602,11 @@ fn main() {
         // Programming is the one method whose bytes travel beside the JSON.
         // Answering any other frame that carries a data segment keeps the
         // stream aligned and tells the caller its bytes reached nothing.
-        if !data.is_empty() && method != "swd_program_internal" {
+        //
+        // A Pulsar client names it flat, `swd.program`; the nested spelling
+        // stayed while both shapes coexist, so both are accepted here.
+        let takes_data = method_takes_data(method);
+        if !data.is_empty() && !takes_data {
             let failure = error_response(id, INVALID_PARAMS, "this method takes no data segment");
             if !reply(&mut writer, &failure) {
                 break;
@@ -1837,6 +1849,16 @@ mod tests {
             flat_operation("swd.identify", &params).get("address"),
             Some(&json!(0x0800_0000))
         );
+    }
+
+    #[test]
+    fn both_spellings_of_program_take_a_data_segment() {
+        // The client switched to the flat name; a sidecar that only accepted
+        // the nested one rejected every image with "takes no data segment".
+        assert!(method_takes_data("swd.program"));
+        assert!(method_takes_data("swd_program_internal"));
+        assert!(!method_takes_data("swd.erase"));
+        assert!(!method_takes_data("execute"));
     }
 
     #[test]
