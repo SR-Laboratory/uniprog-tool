@@ -645,7 +645,8 @@ impl TargetAccess for Part {
                     self.argument_value = self.pending;
                 }
                 register if register == u32::from(upt_devices::target::CORE_PC) => {
-                    self.routine_at = self.pending;
+                    // The core is handed the address with the Thumb bit set.
+                    self.routine_at = self.pending & !1;
                 }
                 _ => {}
             }

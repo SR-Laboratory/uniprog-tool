@@ -80,6 +80,12 @@ pub struct FlashRegisters {
     /// select at all; the H7 block's select belongs to a
     /// control word computed per part and is not described here.
     pub program_select: u32,
+    /// Whether the program word carries the width of the store.
+    ///
+    /// The F2 and F4 block require the parallelism field to match the access
+    /// width, so a halfword store arms it as x16; the F1 block arms with the
+    /// select alone, which is what its own driver writes.
+    pub program_parallelism: bool,
     /// Status bits that are set while the controller is working.
     ///
     /// Zero for a description that carries no busy signal; the wait then watches
@@ -155,6 +161,7 @@ impl FlashRegisters {
             erase_by_first_word: false,
             start_bit: CONTROL_START,
             program_select: CONTROL_PROGRAM,
+            program_parallelism: false,
             busy_mask: 0,
             completion_bit: STATUS_END_OF_OPERATION,
             lock_bit: CONTROL_LOCK,
@@ -667,6 +674,7 @@ impl FlashRegisters {
             erase_by_first_word: controller.erases_by_first_word(),
             start_bit,
             program_select,
+            program_parallelism: control.is_none() && matches!(controller, Stm32Controller::F2),
             busy_mask,
             completion_bit,
             lock_bit: controller.lock_bit(),
@@ -685,6 +693,20 @@ impl FlashRegisters {
     /// a flag it does not report is not written back to it. A block that names
     /// no completion flag acknowledges its error flags alone, which is what the
     /// F2 block's own driver does.
+    pub const fn program_word(&self, width: usize) -> u32 {
+        if self.program_select == 0 {
+            return 0;
+        }
+        if !self.program_parallelism {
+            return self.program_select;
+        }
+        match width {
+            2 => self.program_select | PSIZE_HALFWORD,
+            4 => self.program_select | PSIZE_WORD,
+            _ => self.program_select,
+        }
+    }
+
     pub const fn status_clear(&self) -> u32 {
         self.completion_bit | self.error_mask
     }
@@ -1467,6 +1489,8 @@ const CONTROL_LOCK: u32 = 1 << 7;
 const CONTROL_PAGE_ERASE: u32 = 1 << 1;
 /// Program select.
 const CONTROL_PROGRAM: u32 = 1 << 0;
+const PSIZE_HALFWORD: u32 = 1 << 8;
+const PSIZE_WORD: u32 = 2 << 8;
 /// Page number occupies the bits above the operation selects.
 const CONTROL_PAGE_SHIFT: u32 = 3;
 
@@ -1845,7 +1869,6 @@ impl<'a> InternalFlash<'a> {
     /// own, so a fixed position here would read the programming alignment error
     /// at bit 5 as a completed erase.
     fn wait_end(&mut self, registers: FlashRegisters) -> Result<(), SwdError> {
-        let mut busy_seen = false;
         for _ in 0..POLL_LIMIT {
             let status = self.port.read(registers.status)?;
             if status & registers.error_mask != 0 {
@@ -1857,12 +1880,8 @@ impl<'a> InternalFlash<'a> {
             if registers.completion_bit != 0 && status & registers.completion_bit != 0 {
                 return Ok(());
             }
-            if registers.busy_mask != 0 {
-                if status & registers.busy_mask != 0 {
-                    busy_seen = true;
-                } else if busy_seen {
-                    return Ok(());
-                }
+            if registers.busy_mask != 0 && status & registers.busy_mask == 0 {
+                return Ok(());
             }
         }
         Err(SwdError::new(
@@ -2128,9 +2147,9 @@ impl<'a> InternalFlash<'a> {
         self.clear_flags(registers)?;
         // A block that names a program select is armed with it; one that takes
         // the store directly is already open after the unlock.
-        if registers.program_select != 0 {
-            self.port
-                .write(registers.control, registers.program_select)?;
+        let word = registers.program_word(self.program_width);
+        if word != 0 {
+            self.port.write(registers.control, word)?;
         }
 
         let mut offset = 0usize;
@@ -2256,9 +2275,9 @@ impl<'a> InternalFlash<'a> {
         self.port.write(routine_at, step.routine)?;
 
         self.unlocked(registers)?;
-        if registers.program_select != 0 {
-            self.port
-                .write(registers.control, registers.program_select)?;
+        let word = registers.program_word(step.bytes);
+        if word != 0 {
+            self.port.write(registers.control, word)?;
         }
 
         let mut offset = 0usize;
@@ -2302,7 +2321,7 @@ impl<'a> InternalFlash<'a> {
                     (DCRSR, DCRSR_WRITE | u32::from(CORE_R0)),
                     (DCRDR, value),
                     (DCRSR, DCRSR_WRITE | u32::from(CORE_R1)),
-                    (DCRDR, routine_at),
+                    (DCRDR, routine_at | 1),
                     (DCRSR, DCRSR_WRITE | u32::from(CORE_PC)),
                     (DHCSR, DHCSR_KEY | DHCSR_ENABLE),
                 ] {
@@ -2693,7 +2712,8 @@ pub(crate) mod tests {
                 } else if value == DCRSR_WRITE | u32::from(CORE_R1) {
                     self.arg_value = self.pending;
                 } else if value == DCRSR_WRITE | u32::from(CORE_PC) {
-                    self.routine_at = self.pending;
+                    // The core is handed the address with the Thumb bit set.
+                    self.routine_at = self.pending & !1;
                 }
             } else if address == DHCSR
                 && value & crate::target::DHCSR_HALT == 0
@@ -2764,12 +2784,12 @@ pub(crate) mod tests {
     }
 
     /// The routine's address is the value handed to the core just before its
-    /// program counter is set.
+    /// program counter is set, without the Thumb bit the write carries.
     fn routine_address(writes: &[(u32, u32)]) -> Option<u32> {
         writes
             .windows(2)
             .find(|pair| pair[1].0 == DCRSR && pair[1].1 == DCRSR_WRITE | u32::from(CORE_PC))
-            .map(|pair| pair[0].1)
+            .map(|pair| pair[0].1 & !1)
     }
 
     #[test]
@@ -4073,7 +4093,7 @@ mod mechanism_tests {
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_R0)),
                 (DCRDR, value),
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_R1)),
-                (DCRDR, ROUTINE_WITHOUT_VECTORS),
+                (DCRDR, ROUTINE_WITHOUT_VECTORS | 1),
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_PC)),
                 (DHCSR, DHCSR_KEY | DHCSR_ENABLE),
             ]);
@@ -4435,7 +4455,7 @@ mod family_parameter_tests {
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_R0)),
                 (DCRDR, value),
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_R1)),
-                (DCRDR, ROUTINE_WITHOUT_VECTORS),
+                (DCRDR, ROUTINE_WITHOUT_VECTORS | 1),
                 (DCRSR, DCRSR_WRITE | u32::from(CORE_PC)),
                 (DHCSR, DHCSR_KEY | DHCSR_ENABLE),
             ]);
@@ -5132,6 +5152,25 @@ mod control_word_tests {
         );
     }
 
+    #[test]
+    fn the_f2_block_arms_the_width_of_the_store() {
+        let f2 = FlashRegisters::from_numbers(Stm32Controller::F2, 0x4002_3C00, 0, 0xF2, 0x02);
+        assert_eq!(f2.program_word(2), 0x0101, "a halfword store arms x16");
+        assert_eq!(f2.program_word(4), 0x0201, "a word store arms x32");
+        assert_eq!(
+            f2.program_word(8),
+            0x0001,
+            "a width it does not know arms the select alone"
+        );
+
+        let f1 = FlashRegisters::from_numbers(Stm32Controller::F1, 0x4002_2000, 0, 0x14, 0x02);
+        assert_eq!(
+            f1.program_word(2),
+            0x0001,
+            "the F1 block names no parallelism"
+        );
+        assert_eq!(f1.program_word(4), 0x0001);
+    }
     #[test]
     fn the_control_word_of_a_family_reaches_the_registers_the_operation_uses() {
         // The numbers only matter if the erase path sees them, so this is the
