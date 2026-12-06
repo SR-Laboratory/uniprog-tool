@@ -215,6 +215,10 @@ const zh: MessageRecord = {
     '开启后下次启动显示控制台窗口，输出后端识别芯片、读/写/擦除等详细日志',
   'settings.showSidecarPanel': '显示 Sidecar 插件面板（实验性）',
   'settings.showSidecarPanelHint': '在插件管理器中显示 Sidecar 调试/验证面板；普通使用无需开启',
+  'settings.experimentalSection': '实验性功能',
+  'settings.experimentalCh34xNative': 'CH34X 使用内置后端（重启生效）',
+  'settings.experimentalCh34xNativeHint':
+    '开启后 CH341A / CH347T / CH347F 全部由程序自身驱动，不再加载 CH34X.DLL；失败会直接报错、不回退，默认关闭',
   'about.subtitle': 'UniProgrammer',
   'about.betaNotice': '本项目处于测试状态，请谨慎使用',
   'about.author': '作者',
@@ -503,6 +507,11 @@ const en: MessageRecord = {
   'settings.showSidecarPanel': 'Show Sidecar Plugins Panel (experimental)',
   'settings.showSidecarPanelHint':
     'Shows the sidecar debug/verification panel in the plugin manager; not needed for normal use',
+  'settings.experimentalSection': 'Experimental',
+  'settings.experimentalCh34xNative':
+    'Drive CH34X with the built-in backends (takes effect on restart)',
+  'settings.experimentalCh34xNativeHint':
+    'When enabled, CH341A / CH347T / CH347F are all driven by the application itself and CH34X.DLL is not loaded. A failure is reported instead of falling back. Off by default',
   'about.subtitle': 'UniProgrammer',
   'about.betaNotice': 'This project is in testing status, use with caution',
   'about.author': 'Author',

@@ -25,6 +25,9 @@ export const DEFAULT_SETTINGS = {
   language: 'zh' as Locale,
   theme: 'dark' as ThemeMode,
   debugConsole: false,
+  // Experimental: drive the CH34X interfaces in process instead of through
+  // CH34X.DLL. Off unless the user turns it on.
+  experimentalCh34xNative: false,
   showSidecarPanel: false,
   batchBurn: false,
   saveVoltage: false,
@@ -132,6 +135,10 @@ function parseSettingsFile(text: string): PartialSettings {
   if (theme === 'dark' || theme === 'light' || theme === 'system') parsed.theme = theme
   const debugConsole = parseBool(general['debugconsole'])
   if (debugConsole !== undefined) parsed.debugConsole = debugConsole
+  const experimentalCh34xNative = parseBool(general['experimentalch34xnative'])
+  if (experimentalCh34xNative !== undefined) {
+    parsed.experimentalCh34xNative = experimentalCh34xNative
+  }
   const showSidecarPanel = parseBool(general['showsidecarpanel'])
   if (showSidecarPanel !== undefined) parsed.showSidecarPanel = showSidecarPanel
 
@@ -315,6 +322,7 @@ interface SerializedSettings {
   language: string
   theme: string
   debugConsole: boolean
+  experimentalCh34xNative: boolean
   showSidecarPanel: boolean
   batchBurn: boolean
   saveVoltage: boolean
@@ -353,6 +361,7 @@ function serializeSettings(state: SerializedSettings): string {
   lines.push(`language=${state.language}`)
   lines.push(`theme=${state.theme}`)
   lines.push(`debugConsole=${state.debugConsole}`)
+  lines.push(`experimentalCh34xNative=${state.experimentalCh34xNative}`)
   lines.push(`showSidecarPanel=${state.showSidecarPanel}`)
   lines.push('')
   lines.push('[auto]')
@@ -404,6 +413,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const language = ref<Locale>(DEFAULT_SETTINGS.language)
   const theme = ref<ThemeMode>(DEFAULT_SETTINGS.theme)
   const debugConsole = ref(DEFAULT_SETTINGS.debugConsole)
+  const experimentalCh34xNative = ref(DEFAULT_SETTINGS.experimentalCh34xNative)
   const showSidecarPanel = ref(DEFAULT_SETTINGS.showSidecarPanel)
   const batchBurn = ref(DEFAULT_SETTINGS.batchBurn)
   const saveVoltage = ref(DEFAULT_SETTINGS.saveVoltage)
@@ -470,6 +480,9 @@ export const useSettingsStore = defineStore('settings', () => {
     if (partial.debugConsole !== undefined) {
       debugConsole.value = partial.debugConsole
     }
+    if (partial.experimentalCh34xNative !== undefined) {
+      experimentalCh34xNative.value = partial.experimentalCh34xNative
+    }
     if (partial.showSidecarPanel !== undefined) {
       showSidecarPanel.value = partial.showSidecarPanel
     }
@@ -527,6 +540,7 @@ export const useSettingsStore = defineStore('settings', () => {
           language: language.value,
           theme: theme.value,
           debugConsole: debugConsole.value,
+          experimentalCh34xNative: experimentalCh34xNative.value,
           showSidecarPanel: showSidecarPanel.value,
           batchBurn: batchBurn.value,
           saveVoltage: saveVoltage.value,
@@ -630,6 +644,7 @@ export const useSettingsStore = defineStore('settings', () => {
       language,
       theme,
       debugConsole,
+      experimentalCh34xNative,
       showSidecarPanel,
       batchBurn,
       saveVoltage,
@@ -675,6 +690,7 @@ export const useSettingsStore = defineStore('settings', () => {
     language,
     theme,
     debugConsole,
+    experimentalCh34xNative,
     showSidecarPanel,
     batchBurn,
     saveVoltage,

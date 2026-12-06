@@ -114,6 +114,14 @@ pub fn boot_with_ui(ui: Arc<dyn UiHost>) -> Result<AppRuntime, String> {
         runtime::log_info("debug console enabled");
     }
 
+    // Experimental transports are handed to the sidecar processes in the
+    // environment: the plugin protocol carries device identity, not host
+    // preferences, and a child inherits the variable without a protocol change.
+    if settings::experimental_ch34x_native() {
+        std::env::set_var("UNIPROG_CH34X_NATIVE", "1");
+        runtime::log_info("experimental CH34X transport enabled");
+    }
+
     let host = HostContext::new(runtime::exe_dir());
     let root_dir = host.root_dir();
     host.log(

@@ -19,6 +19,7 @@ const draft = reactive({
   language: 'zh' as Locale,
   theme: 'dark' as ThemeMode,
   debugConsole: false,
+  experimentalCh34xNative: false,
   showSidecarPanel: false,
   batchBurn: false,
   saveVoltage: false,
@@ -34,6 +35,7 @@ function loadDraft() {
   draft.language = settings.language
   draft.theme = settings.theme
   draft.debugConsole = settings.debugConsole
+  draft.experimentalCh34xNative = settings.experimentalCh34xNative
   draft.showSidecarPanel = settings.showSidecarPanel
   draft.batchBurn = settings.batchBurn
   draft.saveVoltage = settings.saveVoltage
@@ -57,6 +59,7 @@ function applyDraft() {
   settings.language = draft.language
   settings.theme = draft.theme
   settings.debugConsole = draft.debugConsole
+  settings.experimentalCh34xNative = draft.experimentalCh34xNative
   settings.showSidecarPanel = draft.showSidecarPanel
   settings.batchBurn = draft.batchBurn
   settings.saveVoltage = draft.saveVoltage
@@ -200,6 +203,15 @@ function cancelVccControl() {
               <span class="toggle-text">{{ t('settings.showSidecarPanel') }}</span>
             </label>
             <div class="settings-hint">{{ t('settings.showSidecarPanelHint') }}</div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-label">{{ t('settings.experimentalSection') }}</div>
+            <label class="toggle-row">
+              <input v-model="draft.experimentalCh34xNative" type="checkbox" class="toggle-check" />
+              <span class="toggle-text">{{ t('settings.experimentalCh34xNative') }}</span>
+            </label>
+            <div class="settings-hint">{{ t('settings.experimentalCh34xNativeHint') }}</div>
           </div>
 
           <div class="settings-section">

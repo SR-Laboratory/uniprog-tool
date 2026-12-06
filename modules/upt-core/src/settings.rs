@@ -125,6 +125,19 @@ pub fn log_file() -> PathBuf {
 /// 启动早期读取 `[general] debugConsole`，决定是否显示调试控制台。
 /// 设置文件缺失或解析失败时按 false 处理（正式版不弹窗）。
 pub fn startup_debug_console() -> bool {
+    general_flag("debugConsole")
+}
+
+/// `[general] experimentalCh34xNative`：CH34X 家族是否走内置传输层。
+///
+/// 默认关闭。开关值在启动时一次性读入并交给侧车进程的环境，
+/// 因此改动从下次启动开始生效，不会在会话中途换后端。
+pub fn experimental_ch34x_native() -> bool {
+    general_flag("experimentalCh34xNative")
+}
+
+/// 读取 `[general]` 段里一个布尔键；缺失或读写失败一律按 false。
+fn general_flag(name: &str) -> bool {
     let path = settings_file();
     let Ok(content) = fs::read_to_string(path) else {
         return false;
@@ -147,7 +160,7 @@ pub fn startup_debug_console() -> bool {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim().eq_ignore_ascii_case("debugConsole")
+        if key.trim().eq_ignore_ascii_case(name)
             && matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "true" | "1" | "yes" | "on"
