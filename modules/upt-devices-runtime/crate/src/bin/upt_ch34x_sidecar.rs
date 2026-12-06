@@ -301,10 +301,45 @@ fn device_json(id: String, kind: &str, detail: String) -> Value {
     json!({ "id": id, "kind": kind, "detail": detail })
 }
 
+/// The interfaces the experimental in-process transports can drive.
+///
+/// Empty unless the switch is on: a transport that reports devices while it is
+/// off would offer a device the rest of the stack cannot open.
+#[cfg(all(windows, hal_backend_dll))]
+fn native_ch34x_devices() -> Vec<Value> {
+    if !ch34x::native_ch34x_enabled() {
+        return Vec::new();
+    }
+    match ch34x::enumerate_native_ch34x() {
+        Ok(found) => found
+            .into_iter()
+            .map(|(index, kind)| {
+                let (wire, label) = kind_wire(kind);
+                device_json(
+                    format!("ch34x:{wire}:{index}"),
+                    wire,
+                    format!("{label} at in-process index {index}"),
+                )
+            })
+            .collect(),
+        Err(e) => {
+            eprintln!("[upt_ch34x_sidecar] native enumeration error: {e}");
+            Vec::new()
+        }
+    }
+}
+
 #[cfg(hal_backend_dll)]
 fn probe_programmer_devices() -> Vec<Value> {
+    // The experimental transports own the whole family while the switch is on.
+    // Mixing the two sources would offer one adapter twice and leave it unclear
+    // which backend answered.
+    if ch34x::native_ch34x_enabled() {
+        return native_ch34x_devices();
+    }
+
     match ch34x::DllHal::enumerate() {
-        Ok(devices) => devices
+        Ok(found) => found
             .into_iter()
             .map(|(index, kind)| {
                 let (wire, label) = kind_wire(kind);
@@ -341,7 +376,6 @@ fn probe_programmer_devices() -> Vec<Value> {
         })
         .collect()
 }
-
 #[cfg(not(any(hal_backend_dll, hal_backend_libusb)))]
 fn probe_programmer_devices() -> Vec<Value> {
     eprintln!("[upt_ch34x_sidecar] probe enumeration unavailable: no CH34X HAL backend configured");

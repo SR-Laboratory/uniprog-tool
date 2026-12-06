@@ -1,4 +1,8 @@
 pub mod ch34x;
+// CH341 family transport.
+pub mod ch341;
+// CH347 family transport.
+pub mod ch347;
 pub mod serprog;
 // Reading and writing a target's memory and core. Every flash strategy below
 // goes through this, so the cost of a transfer is decided in one place.

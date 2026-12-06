@@ -1263,7 +1263,36 @@ mod dll_hal {
 #[cfg(hal_backend_dll)]
 pub use dll_hal::DllHal;
 
+/// Whether the CH34X interfaces should be driven in process rather than
+/// through the vendor library.
+///
+/// The shell reads the setting once at startup and hands it to the sidecar in
+/// the environment, so a change takes effect on the next launch and never in
+/// the middle of a session. An unset or unrecognised value keeps the vendor
+/// library, which is what every build did before this backend existed.
+#[cfg(windows)]
+pub fn native_ch34x_enabled() -> bool {
+    match std::env::var("UNIPROG_CH34X_NATIVE") {
+        Ok(value) => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => false,
+    }
+}
+
 // ═════════════════════════════════ Public device wrapper ═════════════════════
+
+/// Enumerate the interfaces the in-process transports can drive.
+///
+/// The CH341A and the CH347 family address their interfaces differently, so
+/// each keeps its own index space; the caller decides by the kind it is given.
+#[cfg(windows)]
+pub fn enumerate_native_ch34x() -> Result<Vec<(u32, ChipKind)>, String> {
+    let mut found = crate::ch341::enumerate()?;
+    found.extend(crate::ch347::enumerate()?);
+    Ok(found)
+}
 
 /// Enumerate CH34X devices through the official DLL (Windows default HAL).
 #[cfg(hal_backend_dll)]
@@ -1290,6 +1319,29 @@ impl Ch34xDevice {
     }
 
     pub fn open_with_mode(settings: &Ch34xSettings, mode: DeviceMode) -> Result<Self, String> {
+        // The experimental switch replaces CH34X.DLL for every chip of the
+        // family. It does not fall back: a transport that silently hands the
+        // device back to the DLL makes it impossible to tell which one
+        // failed.
+        #[cfg(hal_backend_dll)]
+        if native_ch34x_enabled() {
+            let native: Box<dyn ProgrammerHal> = match settings.kind {
+                ChipKind::Ch341A => {
+                    let device = crate::ch341::Ch341::open(settings.device_index)?;
+                    // The DLL path sets these right after opening; the SPI
+                    // engine needs them before its first transfer.
+                    if mode != DeviceMode::I2c {
+                        device.set_stream(0x80)?;
+                    }
+                    Box::new(device)
+                }
+                ChipKind::Ch347T | ChipKind::Ch347F => {
+                    Box::new(crate::ch347::Ch347::open(settings.device_index)?)
+                }
+            };
+            return Ok(Ch34xDevice(native));
+        }
+
         #[cfg(hal_backend_dll)]
         {
             Ok(Ch34xDevice(Box::new(dll_hal::DllHal::open(
