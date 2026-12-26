@@ -171,6 +171,31 @@ pub fn spi_read_jedec_with_addr(dev: &Ch34xDevice) -> Result<[u8; 5], String> {
     Ok(id)
 }
 
+/// Read the factory unique ID over CH34X: `[0x4B, 0, 0, 0, 0]` then `len`
+/// bytes under one chip select.
+pub fn spi_read_uid_ch34x(dev: &Ch34xDevice, len: usize) -> Result<Vec<u8>, String> {
+    let mut out = vec![0xFFu8; len];
+    dev.cs_low()?;
+    dev.spi_tx(&[0x4B, 0x00, 0x00, 0x00, 0x00])?;
+    dev.spi_rx(&mut out)?;
+    dev.cs_high()?;
+    Ok(out)
+}
+
+/// Read the factory unique ID through whichever in-process programmer the
+/// caller has open (CH34X or serprog). Sidecar adapters go through
+/// `SidecarNor::read_uid` instead.
+pub fn read_nor_uid_native(state: &mut AppState, len: usize) -> Result<Vec<u8>, String> {
+    if state.ch34x.is_some() {
+        let dev = open_ch34x_mode(state, DeviceMode::Spi)?;
+        spi_read_uid_ch34x(&dev, len)
+    } else if let Some(ser) = state.serprog.as_mut() {
+        ser.spi_command(&[0x4B, 0x00, 0x00, 0x00, 0x00], len)
+    } else {
+        Err("没有可用的编程器".into())
+    }
+}
+
 // ═══════════════════════════════ CH34X SPI helpers (IMPROG style) ═════════════════════════
 
 /// 3-byte addressing covers exactly 16 MiB (addresses 0x000000..0xFFFFFF).

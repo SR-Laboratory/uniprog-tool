@@ -437,6 +437,25 @@ export function useSpiNor() {
     }
   }
 
+  // ── SPI NOR 工厂 UID（0x4B）──────────────────────────────────────────────
+  async function readNorUid() {
+    if (store.selectedType !== 'SPI_NOR' || !store.canOperate) {
+      store.addLog('读取 UID 仅支持已连接的 SPI NOR 芯片', 'warn')
+      return
+    }
+    store.isRunning = true
+    store.currentOp = '读取 NOR UID'
+    try {
+      const result = (await call('read_nor_uid')) as { length: number; hex: string }
+      store.addLog(`NOR UID（0x4B，${result.length} 字节）: ${result.hex}`, 'success')
+    } catch (e: unknown) {
+      store.addLog(`读取 NOR UID 失败: ${String(e)}`, 'error')
+    } finally {
+      store.isRunning = false
+      store.currentOp = ''
+    }
+  }
+
   async function scanBadBlocks(): Promise<{ totalBlocks: number; badBlocks: number[] }> {
     if (store.selectedType !== 'SPI_NAND' || !store.canOperate) {
       store.addLog('坏块扫描仅支持已连接的 SPI NAND 芯片', 'warn')
@@ -1225,6 +1244,7 @@ export function useSpiNor() {
     cancelChipAutoDetect,
     checkNorWriteProtect,
     disableNorWriteProtect,
+    readNorUid,
     scanBadBlocks,
     readNandUid,
     readNandParamPage,

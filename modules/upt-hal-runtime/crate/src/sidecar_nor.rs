@@ -47,6 +47,12 @@ impl<'a> SidecarNor<'a> {
         nor_ops::read_id(&mut bus)
     }
 
+    /// Read the factory unique ID via `[0x4B, 0, 0, 0, 0]`.
+    pub fn read_uid(&mut self, len: usize) -> Result<Vec<u8>, String> {
+        let mut bus = self.bus();
+        nor_ops::read_uid(&mut bus, len)
+    }
+
     /// Read `len` bytes from `addr` via `[0x03, a2, a1, a0]`.
     pub fn read(&mut self, addr: usize, len: usize) -> Result<Vec<u8>, String> {
         let mut bus = self.bus();

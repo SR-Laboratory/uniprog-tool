@@ -163,6 +163,7 @@ const zh: MessageRecord = {
   // SPI NOR write protection
   'nor.wpCheck': '检查写保护',
   'nor.wpDisable': '解除写保护',
+  'nor.readUid': '读 UID',
 
   // SPI NAND settings
   'section.nand': 'NAND 设置',
@@ -354,6 +355,7 @@ const en: MessageRecord = {
   // SPI NOR write protection
   'nor.wpCheck': 'Check Write Protect',
   'nor.wpDisable': 'Disable Write Protect',
+  'nor.readUid': 'Read UID',
 
   // Field labels
   'label.type': 'Type',

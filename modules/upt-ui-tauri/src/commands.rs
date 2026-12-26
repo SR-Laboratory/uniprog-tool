@@ -315,6 +315,20 @@ async fn nor_wp_disable(state: State<'_, Mutex<AppState>>) -> Result<String, Str
 }
 
 #[tauri::command]
+async fn read_nor_uid(
+    state: State<'_, Mutex<AppState>>,
+    router_state: State<'_, Mutex<HalRouter>>,
+) -> Result<RawBytesResult, String> {
+    let mut s = state.lock().map_err(|e| e.to_string())?;
+    let mut router = router_state.lock().map_err(|e| e.to_string())?;
+    let result = operations::read_nor_uid(&mut s, Some(&mut router));
+    if result.is_ok() {
+        log_info("read_nor_uid: factory UID read via 0x4B");
+    }
+    result
+}
+
+#[tauri::command]
 async fn scan_bad_blocks(
     state: State<'_, Mutex<AppState>>,
     ui: State<'_, Arc<dyn UiHost>>,
@@ -2386,6 +2400,7 @@ pub fn attach_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tau
         detect_chip,
         nor_wp_status,
         nor_wp_disable,
+        read_nor_uid,
         scan_bad_blocks,
         read_nand_uid,
         read_nand_param_page,

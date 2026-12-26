@@ -11,7 +11,7 @@ pub mod upt_hal;
 
 pub use hal_router::{AdapterSession, HalRouter, LoadedAdapter, SidecarSelection};
 pub use nor_ops::{
-    addr24, erase_chip, nor_bp_bits, page_program, read, read_id, verify, write_enable,
+    addr24, erase_chip, nor_bp_bits, page_program, read, read_id, read_uid, verify, write_enable,
     ADDR_MASK_24, BP_MASK_SR1, PAGE_SIZE,
 };
 pub use sidecar_nor::SidecarNor;

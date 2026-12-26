@@ -501,6 +501,14 @@ onMounted(async () => {
         >
           {{ t('nor.wpDisable') }}
         </button>
+        <button
+          class="btn btn-ghost btn-sm"
+          style="flex: 1"
+          :disabled="!store.canOperate || store.isRunning"
+          @click="spiNor.readNorUid()"
+        >
+          {{ t('nor.readUid') }}
+        </button>
       </div>
 
       <div class="field" style="margin-top: 8px">

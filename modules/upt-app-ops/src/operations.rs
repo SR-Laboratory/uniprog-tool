@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use super::core::{
     nor_params, open_ch34x, open_ch34x_mode, parse_nand_bad_block_mode, prepare_bypass_if_needed,
-    scan_nand_bad_blocks_for_mode, serprog_wait_ready, spi_4byte_mode, spi_read_status,
-    spi_unprotect, spi_wait_ready, spi_write_disable, spi_write_enable, AppState, NorParams,
-    NOR_BP_MASK_SR1,
+    raw_bytes_result, read_nor_uid_native, scan_nand_bad_blocks_for_mode, serprog_wait_ready,
+    spi_4byte_mode, spi_read_status, spi_unprotect, spi_wait_ready, spi_write_disable,
+    spi_write_enable, AppState, NorParams, RawBytesResult, NOR_BP_MASK_SR1,
 };
 use upt_devices::ch34x::Ch34xDevice;
 use upt_hal::hal_router::{HalRouter, SidecarSelection};
@@ -1266,6 +1266,41 @@ pub fn sidecar_verify_chip(
         }
         Ok("校验通过（sidecar）".to_string())
     })
+}
+
+/// Read the factory unique ID of the detected SPI NOR with `0x4B`.
+///
+/// The opcode is followed by four zero bytes (dummy clocks); the part then
+/// shifts out eight bytes. A part that does not implement 0x4B answers all
+/// 0xFF (or all 0x00 on an idle bus), which is reported instead of being
+/// returned as a UID.
+pub fn read_nor_uid(
+    state: &mut AppState,
+    router: Option<&mut HalRouter>,
+) -> Result<RawBytesResult, String> {
+    const UID_LEN: usize = 8;
+    let info = state
+        .detected
+        .as_ref()
+        .ok_or("请先检测或选择 SPI NOR 芯片")?
+        .clone();
+    if info.protocol != "SPI_NOR" {
+        return Err("当前芯片不是 SPI NOR".into());
+    }
+
+    let bytes = if let (Some(selection), Some(router)) = (sidecar_selection(state), router) {
+        with_sidecar_nor(router, &selection, |nor| nor.read_uid(UID_LEN))?
+    } else {
+        read_nor_uid_native(state, UID_LEN)?
+    };
+
+    if bytes.iter().all(|&b| b == 0xFF) {
+        return Err("0x4B 读出全 0xFF：当前芯片可能不支持 UID 读取".into());
+    }
+    if bytes.iter().all(|&b| b == 0x00) {
+        return Err("0x4B 读出全 0x00：未收到芯片数据，请检查连接".into());
+    }
+    Ok(raw_bytes_result(bytes))
 }
 
 /// Same as `spi_wait_ready`, but reports elapsed time through the erase

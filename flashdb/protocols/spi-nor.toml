@@ -555,6 +555,7 @@ chips = [
   { id = "C22535", model = "MX25U1635E_1V8", algorithm = 24, block = 65536, page = 256, sector = 256, size = 2097152, timing = 1000 },
   { id = "C22536", model = "MX25L3239E", algorithm = 24, block = 65536, page = 256, sector = 256, size = 4194304, timing = 1000 },
   { id = "C22537", model = "MX25L6439E", algorithm = 24, block = 65536, page = 256, sector = 256, size = 8388608, timing = 1000 },
+  { id = "C22537", model = "MX25U6435F", addr4bit = 0, block = 65536, page = 256, sector = 4096, size = 8388608, vcc = "1.8" },   # 原厂手册 REV.1.5 P/N PM1978：9Fh 返回 C2 25 37，1.65~2.0V，4K 扇区 / 64K 块；与 3.3V 的 MX25L6439E 同 ID，按板上电压选
   { id = "C22538", model = "MX25U12873F_1V8", algorithm = 24, block = 65536, page = 256, sector = 256, size = 16777216, timing = 1000 },
   { id = "C22539", model = "MX25U25645G_1.8V", addr4bit = 17, algorithm = 24, block = 65536, page = 256, sector = 256, size = 33554432, timing = 1000, vcc = "1.8" },
   { id = "C2253A", model = "MX66U51235F_1V8", addr4bit = 17, algorithm = 24, block = 65536, page = 256, sector = 256, size = 67108864, timing = 1000 },

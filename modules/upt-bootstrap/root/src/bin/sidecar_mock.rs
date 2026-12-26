@@ -166,6 +166,14 @@ fn spi_transact(
                 data[i] = *byte;
             }
         }
+        // READ UNIQUE ID: a fixed 64-bit ID, repeated when more bytes are
+        // clocked, as a W25Q64JV does.
+        0x4B => {
+            let uid = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
+            for (i, byte) in data.iter_mut().enumerate() {
+                *byte = uid[i % uid.len()];
+            }
+        }
         // READ DATA: 24-bit address, reads past the model return 0xFF.
         0x03 => {
             let addr = parse_addr(write, "READ_DATA (0x03)")?;

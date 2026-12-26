@@ -39,6 +39,26 @@ pub fn read_id(bus: &mut dyn SpiBus) -> Result<[u8; 3], String> {
     Ok([data[0], data[1], data[2]])
 }
 
+/// Read the factory unique ID via `[0x4B, 0, 0, 0, 0]`.
+///
+/// The four zero bytes after the opcode are dummy clocks. A Winbond W25Q64JV
+/// answers with a 64-bit ID and repeats it if more bytes are clocked. A part
+/// that does not implement 0x4B returns no meaningful data; the caller is
+/// responsible for telling that apart from a real ID before showing it.
+pub fn read_uid(bus: &mut dyn SpiBus, len: usize) -> Result<Vec<u8>, String> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let data = bus.transact(&[0x4B, 0x00, 0x00, 0x00, 0x00], len)?;
+    if data.len() != len {
+        return Err(format!(
+            "SPI NOR UID returned {} bytes, expected {len}",
+            data.len()
+        ));
+    }
+    Ok(data)
+}
+
 /// Read `len` bytes from `addr` via `[0x03, a2, a1, a0]`.
 pub fn read(bus: &mut dyn SpiBus, addr: usize, len: usize) -> Result<Vec<u8>, String> {
     if len == 0 {
@@ -127,6 +147,50 @@ pub fn nor_bp_bits(sr1: u8, sr2: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct RecordingBus {
+        reply: Vec<u8>,
+        seen: Vec<(Vec<u8>, usize)>,
+    }
+
+    impl SpiBus for RecordingBus {
+        fn transact(&mut self, write: &[u8], read_len: usize) -> Result<Vec<u8>, String> {
+            self.seen.push((write.to_vec(), read_len));
+            Ok(self.reply.iter().copied().take(read_len).collect())
+        }
+
+        fn max_write(&self) -> usize {
+            512
+        }
+
+        fn max_read(&self) -> usize {
+            512
+        }
+    }
+
+    #[test]
+    fn read_uid_sends_the_4b_frame_and_returns_the_reply() {
+        let uid = vec![0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+        let mut bus = RecordingBus {
+            reply: uid.clone(),
+            seen: Vec::new(),
+        };
+
+        let got = read_uid(&mut bus, 8).expect("UID read");
+
+        assert_eq!(got, uid);
+        assert_eq!(bus.seen, vec![(vec![0x4B, 0, 0, 0, 0], 8)]);
+    }
+
+    #[test]
+    fn read_uid_refuses_a_short_reply() {
+        let mut bus = RecordingBus {
+            reply: vec![0xFF; 4],
+            seen: Vec::new(),
+        };
+
+        assert!(read_uid(&mut bus, 8).is_err());
+    }
 
     #[test]
     fn nor_bp_bits_no_protection_returns_zero() {

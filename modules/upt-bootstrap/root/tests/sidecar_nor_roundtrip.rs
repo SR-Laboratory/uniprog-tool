@@ -90,6 +90,10 @@ fn sidecar_nor_spi_nor_roundtrip_over_sidecar_path() {
         SidecarNor::open(&mut router, "vnd.test.mock", "mock-0").expect("open SPI NOR sidecar");
 
     assert_eq!(nor.read_id().expect("read JEDEC ID"), [0xEF, 0x40, 0x18]);
+    assert_eq!(
+        nor.read_uid(8).expect("read UID"),
+        vec![0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]
+    );
 
     nor.erase_chip().expect("erase chip");
 
